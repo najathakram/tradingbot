@@ -25,6 +25,7 @@ RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"  # prices as downloaded
 PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"  # cleaned prices (not used yet)
 LOGS_DIR = PROJECT_ROOT / "logs"  # log files
 REPORTS_DIR = PROJECT_ROOT / "reports"  # backtest results and summaries
+PENDING_DIR = PROJECT_ROOT / "pending"  # trade proposals waiting for your approval
 
 # --- Trading mode ---
 # This project is for education and only supports paper trading (fake money).
@@ -61,8 +62,9 @@ def _read_number(name, default, kind, minimum, maximum=None):
 
 
 # --- Strategy settings ---
-# Which stocks to look at, as a list such as ["AAPL", "MSFT"]. Not used yet.
-SYMBOLS = [s.strip().upper() for s in os.getenv("SYMBOLS", "AAPL,MSFT").split(",") if s.strip()]
+# The stocks the monitor watches, as a list such as ["SPY"]. This is your own
+# list to choose. The default is only an example, not a suggestion.
+SYMBOLS = [s.strip().upper() for s in (os.getenv("SYMBOLS") or "SPY").split(",") if s.strip()]
 # The moving average crossover compares a short average with a long average.
 SHORT_WINDOW = _read_number("SHORT_WINDOW", "20", int, minimum=1)  # days in the short average
 LONG_WINDOW = _read_number("LONG_WINDOW", "50", int, minimum=2)  # days in the long average
@@ -78,6 +80,12 @@ MAX_DAILY_TRADES = _read_number("MAX_DAILY_TRADES", "3", int, minimum=1)
 # stop-loss and the daily loss limit have a home when they are built.
 STOP_LOSS_PCT = _read_number("STOP_LOSS_PCT", "0.05", float, minimum=0.0001, maximum=1)
 MAX_DAILY_LOSS_PCT = _read_number("MAX_DAILY_LOSS_PCT", "0.02", float, minimum=0.0001, maximum=1)
+
+# --- Monitor settings ---
+# How long the monitor waits between two checks of the watchlist.
+CHECK_INTERVAL_MINUTES = _read_number("CHECK_INTERVAL_MINUTES", "60", int, minimum=1)
+# How long a trade proposal can wait for your approval before it expires.
+PENDING_TRADE_HOURS = _read_number("PENDING_TRADE_HOURS", "24", int, minimum=1)
 
 # --- Logging ---
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"

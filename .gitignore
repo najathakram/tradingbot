@@ -9,6 +9,8 @@ data/raw/*
 data/processed/*
 logs/*
 reports/*
+pending/*
+!pending/.gitkeep
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !logs/.gitkeep

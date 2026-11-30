@@ -25,14 +25,14 @@ from src import (  # noqa: F401  (these are not used yet, on purpose)
 def main():
     """Run the bot.
 
-    Each part of the bot is built and can be run on its own (see the
-    README). This function does not connect them yet. Later it will run one
-    day's steps in order:
-      1. Download prices            (data_loader.py)
-      2. Work out today's signal    (strategy.py) and log it (logger.py)
-      3. Ask the risk manager       (risk_manager.py)
-      4. Send a paper order if allowed (broker.py)
-      5. Write the daily summary    (daily_summary.py)
+    Each part of the bot is run on its own (see the README). The part that
+    works day by day is the monitor:
+
+        python -m src.monitor         watch for BUY signals, write proposals
+        python -m src.approve_trade   decide on each proposal yourself
+        python -m src.daily_summary   summarize the day's logs
+
+    This function only confirms that the project is set up.
     """
     print("Beginner trading bot project is ready.")
 
