@@ -150,6 +150,82 @@ def download_market_data(ticker, start_date, end_date):
     return data
 
 
+def download_recent_data(ticker, period="5d", interval="5m"):
+    """Download the most recent prices in short steps, for the monitor.
+
+    ticker:   the stock symbol, for example "SPY"
+    period:   how far back to go, for example "5d" for the last 5 trading days
+    interval: how much time one row covers, for example "5m" for 5 minutes
+
+    Returns a pandas DataFrame with one row per interval. The index is the
+    start time of each row in New York time, and the columns are Open, High,
+    Low, Close and Volume. The last row can be a row that is still in
+    progress while the market is open.
+
+    A CSV copy is saved in data/raw/, for example data/raw/SPY_5m.csv, so it
+    does not replace the daily file data/raw/SPY.csv.
+
+    Raises ValueError if the ticker is wrong or no data comes back, and
+    RuntimeError if Yahoo Finance cannot be reached.
+    """
+    # --- Step 1: tidy up and check the ticker ---
+    ticker = str(ticker).strip().upper()
+    if not TICKER_PATTERN.fullmatch(ticker):
+        raise ValueError(
+            f"'{ticker}' does not look like a ticker symbol. "
+            "Use something like SPY, AAPL or MSFT."
+        )
+
+    # --- Step 2: download the prices from Yahoo Finance ---
+    try:
+        data = yf.Ticker(ticker).history(
+            period=period,
+            interval=interval,
+            auto_adjust=True,  # adjust for splits and dividends, as above
+            actions=False,
+            prepost=False,  # regular trading hours only
+        )
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not download data for {ticker} from Yahoo Finance. "
+            "Check your internet connection and try again in a minute. "
+            f"(Details: {error})"
+        ) from error
+
+    # --- Step 3: stop with a clear message if nothing came back ---
+    if data.empty:
+        raise ValueError(
+            f"No data was downloaded for '{ticker}' (period {period}, interval {interval}).\n"
+            "Things to check:\n"
+            "  - Is the ticker symbol spelled correctly? (examples: SPY, AAPL, MSFT)\n"
+            "  - Short intervals only go back a short time. \"1m\" data covers about\n"
+            "    a week, and \"5m\" data about two months.\n"
+            "  - Is your internet connection working?"
+        )
+    missing = [column for column in PRICE_COLUMNS if column not in data.columns]
+    if missing:
+        raise ValueError(f"The data for {ticker} is missing these columns: {missing}")
+
+    # --- Step 4: clean up the table ---
+    data = data[PRICE_COLUMNS].copy()
+    # Show every time as New York time, where the stock market is, and then
+    # drop the time zone label so the times are simple to read and compare.
+    times = pd.DatetimeIndex(data.index)
+    if times.tz is not None:
+        times = times.tz_convert("America/New_York").tz_localize(None)
+    data.index = times
+    data.index.name = "Datetime"
+    data = data[~data.index.duplicated(keep="last")].sort_index()
+
+    # --- Step 5: save a CSV copy in data/raw/ ---
+    config.RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    csv_path = config.RAW_DATA_DIR / f"{ticker}_{interval}.csv"
+    data.to_csv(csv_path, date_format="%Y-%m-%d %H:%M:%S")
+    log.debug("Saved %d rows of %s %s prices to %s", len(data), ticker, interval, csv_path)
+
+    return data
+
+
 def preview_market_data(data):
     """Print a quick health check of a price table.
 

@@ -1,157 +1,205 @@
-"""Trade proposals that are waiting for your approval.
+"""The paper trade that is waiting for the student's approval.
 
-A "pending trade" is a suggestion written down by the monitor. It is NOT an
-order. Nothing is sent to the broker until you run approve_trade.py and type
-APPROVE yourself.
+When the monitor sees a signal that passes the risk checks, it writes ONE
+proposed trade into the file pending/pending_trade.json. That file is a
+suggestion. It is NOT an order.
 
-Each proposal is one small file in the pending/ folder, for example
-pending/trade_20240102-093000-SPY-BUY.json. It is plain text, so you can open
-it and read exactly what was proposed.
+Nothing in this file talks to the broker or sends an order. An order can only
+be sent later by approve_trade.py, after you approve.
 
-A proposal goes through these statuses:
+There is only ever one pending trade at a time. While the file exists, the
+monitor does not create another one.
 
-    pending    waiting for you to decide
-    submitted  you typed APPROVE and the paper order was sent
-    failed     you typed APPROVE but the broker did not accept the order
-    rejected   you typed REJECT
-    blocked    the risk manager stopped it when you came to approve it
-    expired    it waited too long, so the price it was based on is out of date
+A pending trade goes through these statuses:
 
-This file only reads and writes those files. It never talks to the broker.
-It is for paper trading education only.
+    PENDING_APPROVAL  waiting for your decision (how every trade starts)
+    APPROVED          you approved it and the order is about to be sent
+    SUBMITTED         the paper order was sent
+    FAILED            you approved it, but the broker did not accept the order
+    REJECTED          you rejected it
+    BLOCKED           the risk manager stopped it when it was checked again
+    EXPIRED           it waited too long, so its price is out of date
+
+To look at the pending trade, run:
+
+    python src/pending_trade.py
+
+This is for paper trading education only. No API keys are stored here.
 """
+
+# These two lines let you run this file with "python src/pending_trade.py".
+# They add the project folder to the places Python looks for "src".
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import json
 from datetime import datetime, timedelta
 
 from src import config
-from src.logger import hide_secrets, log_error
+from src.logger import hide_secrets
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+FILE_NAME = "pending_trade.json"
 
-# The statuses a proposal can have.
-STATUSES = ["pending", "submitted", "failed", "rejected", "blocked", "expired"]
+# Every status a pending trade can have. A new one always starts as the first.
+STARTING_STATUS = "PENDING_APPROVAL"
+STATUSES = [STARTING_STATUS, "APPROVED", "SUBMITTED", "FAILED", "REJECTED", "BLOCKED", "EXPIRED"]
 
 
-def create_pending_trade(symbol, side, quantity, price, signal_date, reason):
-    """Write a new trade proposal into the pending/ folder.
+def pending_trade_path():
+    """Where the pending trade is stored: pending/pending_trade.json."""
+    return config.PENDING_DIR / FILE_NAME
 
-    symbol:      the stock, for example "SPY"
-    side:        "BUY" or "SELL"
-    quantity:    how many shares are proposed
-    price:       the latest closing price, used to estimate the cost
-    signal_date: the trading day the signal belongs to, as "YYYY-MM-DD"
-    reason:      why the monitor proposed it, in plain words
 
-    Returns the proposal as a dictionary. This does NOT place an order.
+def pending_trade_exists():
+    """True if a pending trade file is there, whatever its status."""
+    return pending_trade_path().exists()
+
+
+def create_pending_trade(trade, risk_result):
+    """Save a proposed trade that the risk manager allowed.
+
+    trade:       a dictionary with "symbol", "side", "quantity" and "price".
+                 It may also have "signal" (for example "BUY") and
+                 "signal_time" (when the signal appeared).
+    risk_result: the answer from risk_manager.is_trade_allowed(), a dictionary
+                 with "allowed" and "reason".
+
+    Returns the saved pending trade as a dictionary.
+    Raises ValueError if the risk manager did not allow the trade, or if
+    another pending trade is already waiting. This function never sends an
+    order.
     """
-    now = datetime.now()
-    expires = now + timedelta(hours=config.PENDING_TRADE_HOURS)
-    trade = {
-        # A name that is unique and easy to read: when, what, which way.
-        "id": f"{now:%Y%m%d-%H%M%S}-{symbol}-{side}",
-        "status": "pending",
-        "status_note": "Waiting for approval.",
-        "symbol": symbol,
-        "side": side,
-        "quantity": quantity,
-        "estimated_price": round(float(price), 2),
-        "estimated_value": round(float(price) * quantity, 2),
-        "signal_date": signal_date,
-        "reason": reason,
-        "created_at": now.strftime(TIME_FORMAT),
-        "expires_at": expires.strftime(TIME_FORMAT),
-        "updated_at": now.strftime(TIME_FORMAT),
+    # Only a trade that passed the risk checks may wait for approval.
+    if not isinstance(risk_result, dict) or risk_result.get("allowed") is not True:
+        raise ValueError("A trade the risk manager did not allow cannot be saved as a pending trade.")
+    # One at a time: never overwrite a trade that is still waiting.
+    if pending_trade_exists():
+        raise ValueError("A pending trade already exists. Approve, reject or clear it first.")
+
+    pending = {
+        "timestamp": datetime.now().strftime(TIME_FORMAT),
+        "symbol": trade["symbol"],
+        "signal": trade.get("signal", trade["side"]),
+        "side": trade["side"],
+        "quantity": trade["quantity"],
+        "price": round(float(trade["price"]), 2),
+        "risk_allowed": True,
+        "risk_reason": risk_result.get("reason", ""),
+        "status": STARTING_STATUS,
+        # When the signal appeared in the price data, if the monitor knows it.
+        "signal_time": trade.get("signal_time", ""),
     }
-    save_trade(trade)
-    return trade
+    _save(pending)
+    return pending
 
 
-def trade_path(trade):
-    """The file a proposal is stored in."""
-    return config.PENDING_DIR / f"trade_{trade['id']}.json"
+def load_pending_trade():
+    """Read the pending trade. Returns a dictionary, or None if there is none.
 
-
-def save_trade(trade):
-    """Save a proposal to its file, creating the pending/ folder if needed."""
-    config.PENDING_DIR.mkdir(parents=True, exist_ok=True)
-    path = trade_path(trade)
-    # indent=2 lays the file out on several lines so it is easy to read.
-    # hide_secrets is a safety net: a proposal should never contain a key.
-    path.write_text(hide_secrets(json.dumps(trade, indent=2)) + "\n", encoding="utf-8")
-    return path
-
-
-def load_trades(status=None):
-    """Read the proposals in the pending/ folder, oldest first.
-
-    status: give "pending" to get only the ones waiting for a decision.
-            Leave it out to get every proposal.
-
-    A file that cannot be read is skipped and reported, so one damaged file
-    does not hide the others.
+    Raises ValueError if the file is there but cannot be understood, for
+    example after it was edited by hand. Use clear_pending_trade() to remove
+    a damaged file.
     """
-    if not config.PENDING_DIR.exists():
-        return []
-
-    trades = []
-    # sorted() puts the files in name order. The names start with the date
-    # and time, so that is also oldest first.
-    for path in sorted(config.PENDING_DIR.glob("trade_*.json")):
-        try:
-            trade = json.loads(path.read_text(encoding="utf-8"))
-            # Check the parts that every other file relies on.
-            for key in ["id", "status", "symbol", "side", "quantity", "expires_at"]:
-                if key not in trade:
-                    raise ValueError(f"it has no '{key}'")
-            if trade["status"] not in STATUSES:
-                raise ValueError(f"its status is '{trade['status']}'")
-        except (ValueError, OSError, TypeError) as error:
-            print(f"Skipping {path.name}: it cannot be read as a trade proposal ({error}).")
-            log_error(f"Unreadable proposal {path.name}: {error}", location="pending_trade.load_trades")
-            continue
-        if status is None or trade["status"] == status:
-            trades.append(trade)
-    return trades
+    path = pending_trade_path()
+    if not path.exists():
+        return None
+    try:
+        pending = json.loads(path.read_text(encoding="utf-8"))
+        for key in ["timestamp", "symbol", "side", "quantity", "price", "status"]:
+            if key not in pending:
+                raise ValueError(f"it has no '{key}'")
+        if pending["status"] not in STATUSES:
+            raise ValueError(f"its status is '{pending['status']}'")
+    except (ValueError, TypeError, OSError) as error:
+        raise ValueError(
+            f"{path} cannot be read as a pending trade ({error}). "
+            "To remove it, run:  python src/approve_trade.py REJECT"
+        ) from None
+    return pending
 
 
-def mark_trade(trade, status, note=""):
-    """Change the status of a proposal and save it.
+def update_pending_trade_status(status):
+    """Change the status of the pending trade and save it.
 
-    status: one of the words in STATUSES
-    note:   a short explanation, for example the risk manager's reason
+    Returns the updated pending trade.
+    Raises ValueError for an unknown status or if there is no pending trade.
     """
     if status not in STATUSES:
         raise ValueError(f"'{status}' is not a status. Use one of: {', '.join(STATUSES)}.")
-    trade["status"] = status
-    trade["status_note"] = note
-    trade["updated_at"] = datetime.now().strftime(TIME_FORMAT)
-    save_trade(trade)
-    return trade
+    pending = load_pending_trade()
+    if pending is None:
+        raise ValueError("There is no pending trade to update.")
+    pending["status"] = status
+    pending["status_changed"] = datetime.now().strftime(TIME_FORMAT)
+    _save(pending)
+    return pending
 
 
-def is_expired(trade):
-    """True if the proposal has waited past its expiry time.
+def clear_pending_trade():
+    """Delete the pending trade file. Returns True if a file was removed.
 
-    A proposal is based on one day's closing price. After a while that price
-    is out of date, so an old proposal must not be approved.
+    The monitor starts alerting again once the file is gone. The record of
+    what happened to the trade is kept in the logs, not here.
+    """
+    path = pending_trade_path()
+    if not path.exists():
+        return False
+    path.unlink()
+    return True
+
+
+def is_expired(pending):
+    """True if the pending trade has waited longer than PENDING_TRADE_HOURS.
+
+    A pending trade is based on the price at one moment. After a while that
+    price is out of date, so an old pending trade must not be approved.
     """
     try:
-        expires = datetime.strptime(trade["expires_at"], TIME_FORMAT)
+        created = datetime.strptime(pending["timestamp"], TIME_FORMAT)
     except (ValueError, TypeError, KeyError):
-        # If the expiry time cannot be read, treat the proposal as too old.
+        # If the time cannot be read, treat the trade as too old.
         return True
-    return datetime.now() > expires
+    return datetime.now() > created + timedelta(hours=config.PENDING_TRADE_HOURS)
 
 
-def describe_trade(trade):
-    """Return a few lines of text that describe a proposal."""
+def describe_pending_trade(pending):
+    """Return a few lines of text that describe the pending trade."""
+    value = pending["price"] * pending["quantity"]
     return (
-        f"  Proposal:        {trade['id']}\n"
-        f"  Trade:           {trade['side']} {trade['quantity']} share(s) of {trade['symbol']}\n"
-        f"  Estimated price: ${trade.get('estimated_price', 0):,.2f} a share "
-        f"(about ${trade.get('estimated_value', 0):,.2f} in total)\n"
-        f"  Why proposed:    {trade.get('reason', '')}\n"
-        f"  Created:         {trade.get('created_at', '')}\n"
-        f"  Expires:         {trade['expires_at']}"
+        f"  Trade:         {pending['side']} {pending['quantity']} share(s) of {pending['symbol']}\n"
+        f"  Price:         about ${pending['price']:,.2f} a share (about ${value:,.2f} in total)\n"
+        f"  Signal:        {pending.get('signal', '')} {pending.get('signal_time', '')}".rstrip()
+        + "\n"
+        f"  Risk check:    {pending.get('risk_reason', '')}\n"
+        f"  Created:       {pending['timestamp']}\n"
+        f"  Status:        {pending['status']}"
     )
+
+
+def _save(pending):
+    """Write the pending trade to its file, creating pending/ if needed."""
+    config.PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    # indent=2 lays the file out on several lines so it is easy to read.
+    # hide_secrets is a safety net: a pending trade should never hold a key.
+    text = hide_secrets(json.dumps(pending, indent=2))
+    pending_trade_path().write_text(text + "\n", encoding="utf-8")
+
+
+# --- Simple test ---
+# This part only runs when you start this file directly with:
+#     python src/pending_trade.py
+# It only shows the pending trade. It does not create, change or send anything.
+if __name__ == "__main__":
+    try:
+        current = load_pending_trade()
+    except ValueError as error:
+        print(error)
+    else:
+        if current is None:
+            print("There is no pending trade.")
+        else:
+            print("Pending paper trade (simulated money, not sent):")
+            print(describe_pending_trade(current))

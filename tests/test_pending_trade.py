@@ -7,128 +7,158 @@ import pytest
 
 from src import pending_trade
 
+ALLOWED = {"allowed": True, "reason": "The trade passed every risk check."}
+TRADE = {"symbol": "SPY", "signal": "BUY", "side": "BUY", "quantity": 3, "price": 500.126}
+
 
 @pytest.fixture(autouse=True)
 def temporary_folders(monkeypatch, tmp_path):
-    """Use temporary pending/ and logs/ folders that do not exist yet."""
+    """Use a temporary pending/ folder that does not exist yet."""
     monkeypatch.setattr(pending_trade.config, "PENDING_DIR", tmp_path / "pending")
-    monkeypatch.setattr(pending_trade.config, "LOGS_DIR", tmp_path / "logs")
     monkeypatch.setattr(pending_trade.config, "PENDING_TRADE_HOURS", 24)
     return tmp_path / "pending"
 
 
-def make_proposal(symbol="SPY", quantity=3):
-    return pending_trade.create_pending_trade(
-        symbol, "BUY", quantity, 500.126, "2024-01-02", reason="BUY signal on 2024-01-02."
-    )
-
-
-def test_a_new_proposal_is_saved_as_a_readable_file(temporary_folders):
+def test_create_makes_the_folder_and_the_file(temporary_folders):
     assert not temporary_folders.exists()
+    assert pending_trade.pending_trade_exists() is False
 
-    trade = make_proposal()
+    pending = pending_trade.create_pending_trade(TRADE, ALLOWED)
 
-    path = temporary_folders / f"trade_{trade['id']}.json"
+    path = temporary_folders / "pending_trade.json"
     assert path.exists()
-    saved = json.loads(path.read_text())
-    assert saved == trade
-    assert saved["status"] == "pending"
-    assert (saved["symbol"], saved["side"], saved["quantity"]) == ("SPY", "BUY", 3)
-    assert saved["estimated_price"] == 500.13
-    assert saved["estimated_value"] == 1500.38
-    assert saved["signal_date"] == "2024-01-02"
-    assert saved["reason"] == "BUY signal on 2024-01-02."
-    assert trade["id"].endswith("-SPY-BUY")
+    assert pending_trade.pending_trade_exists() is True
+    assert json.loads(path.read_text()) == pending
 
 
-def test_a_proposal_expires_after_the_configured_hours():
-    trade = make_proposal()
+def test_the_file_holds_every_required_field():
+    pending = pending_trade.create_pending_trade(TRADE, ALLOWED)
 
-    created = datetime.strptime(trade["created_at"], pending_trade.TIME_FORMAT)
-    expires = datetime.strptime(trade["expires_at"], pending_trade.TIME_FORMAT)
-    assert expires - created == timedelta(hours=24)
-    assert pending_trade.is_expired(trade) is False
-
-    trade["expires_at"] = (datetime.now() - timedelta(minutes=1)).strftime(pending_trade.TIME_FORMAT)
-    assert pending_trade.is_expired(trade) is True
-
-
-@pytest.mark.parametrize("bad_expiry", ["soon", "", None, "02/01/2024"])
-def test_a_proposal_with_an_unreadable_expiry_counts_as_expired(bad_expiry):
-    trade = make_proposal()
-    trade["expires_at"] = bad_expiry
-
-    assert pending_trade.is_expired(trade) is True
+    for field in ["timestamp", "symbol", "signal", "side", "quantity", "price", "risk_allowed", "risk_reason", "status"]:
+        assert field in pending, field
+    assert pending["symbol"] == "SPY"
+    assert pending["signal"] == "BUY"
+    assert pending["side"] == "BUY"
+    assert pending["quantity"] == 3
+    assert pending["price"] == 500.13
+    assert pending["risk_allowed"] is True
+    assert pending["risk_reason"] == "The trade passed every risk check."
+    datetime.strptime(pending["timestamp"], "%Y-%m-%d %H:%M:%S")
 
 
-def test_load_trades_can_filter_by_status():
-    first = make_proposal("AAA")
-    second = make_proposal("BBB")
-    pending_trade.mark_trade(second, "rejected", "You rejected it.")
-
-    assert [trade["symbol"] for trade in pending_trade.load_trades()] == ["AAA", "BBB"]
-    assert [trade["symbol"] for trade in pending_trade.load_trades(status="pending")] == ["AAA"]
-    assert [trade["symbol"] for trade in pending_trade.load_trades(status="rejected")] == ["BBB"]
-    assert first["status"] == "pending"
+def test_the_status_starts_as_pending_approval():
+    assert pending_trade.create_pending_trade(TRADE, ALLOWED)["status"] == "PENDING_APPROVAL"
 
 
-def test_load_trades_with_no_folder_gives_an_empty_list():
-    assert pending_trade.load_trades() == []
+@pytest.mark.parametrize(
+    "risk_result",
+    [{"allowed": False, "reason": "too big"}, {"reason": "no verdict"}, {"allowed": "yes"}, None, "allowed"],
+)
+def test_a_trade_the_risk_manager_did_not_allow_cannot_be_saved(risk_result):
+    with pytest.raises(ValueError, match="did not allow"):
+        pending_trade.create_pending_trade(TRADE, risk_result)
+    assert pending_trade.pending_trade_exists() is False
 
 
-def test_mark_trade_saves_the_new_status(temporary_folders):
-    trade = make_proposal()
+def test_only_one_pending_trade_at_a_time():
+    first = pending_trade.create_pending_trade(TRADE, ALLOWED)
 
-    pending_trade.mark_trade(trade, "submitted", "You approved it. Paper order abc.")
+    with pytest.raises(ValueError, match="A pending trade already exists"):
+        pending_trade.create_pending_trade({**TRADE, "quantity": 9}, ALLOWED)
 
-    saved = json.loads((temporary_folders / f"trade_{trade['id']}.json").read_text())
-    assert saved["status"] == "submitted"
-    assert saved["status_note"] == "You approved it. Paper order abc."
+    assert pending_trade.load_pending_trade() == first  # the first one is untouched
 
 
-def test_mark_trade_refuses_an_unknown_status():
-    trade = make_proposal()
+def test_load_returns_none_when_there_is_nothing():
+    assert pending_trade.load_pending_trade() is None
+
+
+def test_load_returns_what_was_saved():
+    saved = pending_trade.create_pending_trade(TRADE, ALLOWED)
+
+    assert pending_trade.load_pending_trade() == saved
+
+
+def test_update_status_changes_only_the_status():
+    pending_trade.create_pending_trade(TRADE, ALLOWED)
+
+    updated = pending_trade.update_pending_trade_status("APPROVED")
+
+    assert updated["status"] == "APPROVED"
+    assert pending_trade.load_pending_trade()["status"] == "APPROVED"
+    assert (updated["symbol"], updated["quantity"], updated["price"]) == ("SPY", 3, 500.13)
+
+
+@pytest.mark.parametrize("status", ["approved", "DONE", "", None])
+def test_update_status_refuses_unknown_statuses(status):
+    pending_trade.create_pending_trade(TRADE, ALLOWED)
 
     with pytest.raises(ValueError, match="is not a status"):
-        pending_trade.mark_trade(trade, "done")
+        pending_trade.update_pending_trade_status(status)
+    assert pending_trade.load_pending_trade()["status"] == "PENDING_APPROVAL"
 
 
-def test_damaged_files_are_skipped_and_reported(temporary_folders, capsys):
-    good = make_proposal()
-    (temporary_folders / "trade_broken.json").write_text("{ this is not json")
-    (temporary_folders / "trade_incomplete.json").write_text('{"id": "x", "status": "pending"}')
-    (temporary_folders / "trade_oddstatus.json").write_text(
-        json.dumps({**good, "id": "oddstatus", "status": "approved-by-magic"})
-    )
-    # Files that are not proposals are ignored without complaint.
-    (temporary_folders / "monitor_state.json").write_text("{}")
-    (temporary_folders / ".gitkeep").write_text("")
-
-    loaded = pending_trade.load_trades()
-
-    assert [trade["id"] for trade in loaded] == [good["id"]]
-    output = capsys.readouterr().out
-    assert "Skipping trade_broken.json" in output
-    assert "Skipping trade_incomplete.json" in output
-    assert "Skipping trade_oddstatus.json" in output
-    assert "monitor_state.json" not in output
+def test_update_status_needs_a_pending_trade():
+    with pytest.raises(ValueError, match="There is no pending trade"):
+        pending_trade.update_pending_trade_status("REJECTED")
 
 
-def test_describe_trade_shows_the_important_facts():
-    text = pending_trade.describe_trade(make_proposal())
+def test_clear_removes_the_file():
+    pending_trade.create_pending_trade(TRADE, ALLOWED)
+
+    assert pending_trade.clear_pending_trade() is True
+    assert pending_trade.pending_trade_exists() is False
+    assert pending_trade.load_pending_trade() is None
+    assert pending_trade.clear_pending_trade() is False  # nothing left to clear
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{ this is not json", '{"symbol": "SPY"}', '{"timestamp": "x", "symbol": "SPY", "side": "BUY", "quantity": 1, "price": 1, "status": "MAGIC"}', "[]"],
+)
+def test_a_damaged_file_is_reported_not_trusted(temporary_folders, content):
+    temporary_folders.mkdir()
+    (temporary_folders / "pending_trade.json").write_text(content)
+
+    assert pending_trade.pending_trade_exists() is True
+    with pytest.raises(ValueError, match="cannot be read as a pending trade"):
+        pending_trade.load_pending_trade()
+    # It can still be cleared.
+    assert pending_trade.clear_pending_trade() is True
+
+
+def test_a_pending_trade_expires():
+    pending = pending_trade.create_pending_trade(TRADE, ALLOWED)
+    assert pending_trade.is_expired(pending) is False
+
+    pending["timestamp"] = (datetime.now() - timedelta(hours=25)).strftime(pending_trade.TIME_FORMAT)
+    assert pending_trade.is_expired(pending) is True
+
+    pending["timestamp"] = "not a time"
+    assert pending_trade.is_expired(pending) is True
+
+
+def test_describe_shows_the_important_facts():
+    text = pending_trade.describe_pending_trade(pending_trade.create_pending_trade(TRADE, ALLOWED))
 
     assert "BUY 3 share(s) of SPY" in text
-    assert "$500.13 a share (about $1,500.38 in total)" in text
-    assert "BUY signal on 2024-01-02." in text
-    assert "Expires:" in text
+    assert "about $500.13 a share (about $1,500.39 in total)" in text
+    assert "PENDING_APPROVAL" in text
 
 
-def test_a_key_can_never_be_saved_in_a_proposal(temporary_folders, monkeypatch):
+def test_no_key_can_be_saved_in_the_file(temporary_folders, monkeypatch):
     monkeypatch.setenv("ALPACA_SECRET_KEY", "verysecretvalue987654321")
 
-    trade = pending_trade.create_pending_trade(
-        "SPY", "BUY", 1, 500, "2024-01-02", reason="leaked verysecretvalue987654321"
-    )
+    pending_trade.create_pending_trade(TRADE, {"allowed": True, "reason": "leak verysecretvalue987654321"})
 
-    text = (temporary_folders / f"trade_{trade['id']}.json").read_text()
-    assert "verysecretvalue987654321" not in text
+    assert "verysecretvalue987654321" not in (temporary_folders / "pending_trade.json").read_text()
+
+
+def test_this_file_cannot_send_orders():
+    source = (pending_trade.config.PROJECT_ROOT / "src" / "pending_trade.py").read_text()
+
+    # It does not import the broker or the Alpaca library, and calls nothing
+    # that sends an order.
+    for forbidden in ["from src.broker", "import src.broker", "import alpaca", "from alpaca", "submit_paper_order("]:
+        assert forbidden not in source, forbidden
+    assert not hasattr(pending_trade, "submit_paper_order")

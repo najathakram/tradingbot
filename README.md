@@ -1,137 +1,96 @@
 # tradingbot
 
 A beginner-friendly Python trading bot for learning how trading rules are
-built, tested and checked. It tests a moving average crossover strategy on
-historical stock data, applies basic risk rules, and can send a tiny test
-order to a paper trading account.
+built, tested and checked. It watches one stock for a moving average crossover
+signal, applies basic risk rules, and creates a *pending* paper trade that
+only you can approve.
 
 > **Disclaimer:** this project is for education only. It is not financial
 > advice. It works with past prices and with paper trading (simulated money)
-> only. It cannot trade real money.
+> only. It cannot trade real money, and it never sends a paper order without
+> your approval.
 
-## What it can do
+## How the automatic bot works
 
-| Step | File | Status |
-| --- | --- | --- |
-| Download historical prices | `data_loader.py` | Built |
-| Label days BUY, SELL or HOLD | `strategy.py` | Built |
-| Check every trade against risk rules | `risk_manager.py` | Built |
-| Backtest the strategy with simulated cash | `backtester.py` | Built |
-| Connect to an Alpaca paper account | `broker.py` | Built |
-| Log signals, trades, blocked trades and errors | `logger.py` | Built |
-| Summarize a day's logged activity | `daily_summary.py` | Built |
-| Watch for BUY signals automatically | `monitor.py` | Built |
-| Hold trade proposals for your approval | `pending_trade.py`, `pending/` | Built |
-| Send a paper order only when you type APPROVE | `approve_trade.py` | Built |
-| Try strategies in a web page | `web_app.py`, `web/` | Built |
+```
+monitor.py keeps checking for a BUY signal
+        |
+        |-- no BUY signal ............ keep monitoring
+        |
+        `-- BUY signal --> risk manager
+                |
+                |-- blocked .......... log the blocked trade, keep monitoring
+                |
+                `-- allowed --> pending/pending_trade.json is created
+                                notifier.py sends a notification to your phone
+                                (nothing has been ordered)
+                        |
+                        |-- you say APPROVE --> approve_trade.py checks the risk
+                        |                       rules again, sends the paper order,
+                        |                       logs it, clears the pending trade,
+                        |                       writes the daily summary
+                        |
+                        `-- you say REJECT ---> no order, the rejection is logged,
+                                                the pending trade is cleared,
+                                                the daily summary is written
+```
 
-## How to run the project
+After either decision the monitor carries on.
 
-You need Python 3.10 or newer. Run every command from the project root folder
-(the folder that contains `src/`).
+## What each file does
 
-### 1. Set up (only needed once)
+| File | What it does |
+| --- | --- |
+| `src/main.py` | The starting point. Runs the mode set in `MODE`: `monitor`, `once` or `backtest`. |
+| `src/config.py` | All settings in one place, with a comment on each. No API keys. |
+| `src/data_loader.py` | Downloads prices from Yahoo Finance: daily prices and recent 5-minute prices. |
+| `src/strategy.py` | The moving average crossover: labels each row BUY, SELL or HOLD. |
+| `src/risk_manager.py` | Works out a position size and decides whether a trade is allowed. |
+| `src/monitor.py` | Watches for a BUY signal and creates the pending trade. Cannot send orders. |
+| `src/pending_trade.py` | Saves, reads, updates and clears `pending/pending_trade.json`. |
+| `src/notifier.py` | Sends a phone notification through ntfy. |
+| `src/approve_trade.py` | The only way to send a paper order: APPROVE or REJECT the pending trade. |
+| `src/broker.py` | The connection to the Alpaca **paper** account. |
+| `src/logger.py` | Writes the logs: signals, trades, blocked trades and errors. |
+| `src/daily_summary.py` | Counts one day's logged activity and writes a report. |
+| `src/backtester.py` | Replays the strategy on past prices with simulated cash. |
+| `src/web_app.py`, `web/` | The Strategy Backtest Lab web page. |
+| `src/test_strategy_output.py` | A script you run to see the strategy's signals on SPY. |
+| `src/test_paper_order.py` | A script you run to create a one-share test pending trade. |
+
+The two `test_...` files in `src/` are scripts you run and read. The automated
+tests, which check the code by themselves, are in the `tests/` folder.
+
+| Folder | What it is for |
+| --- | --- |
+| `data/raw/` | Price data as downloaded. |
+| `logs/` | Log files. The first place to look when something goes wrong. |
+| `reports/` | The backtest report and the daily summary. |
+| `pending/` | The one pending trade waiting for your decision, plus the monitor's notes. |
+| `web/` | The web page files. |
+| `tests/` | Automated tests. |
+
+The contents of `data/`, `logs/`, `reports/` and `pending/` are generated by
+the bot, so they are ignored by git.
+
+## Setting up
+
+You need **Python 3.11 or newer**. Run every command from the project root
+folder (the folder that contains `src/`).
 
 ```bash
 # Create and activate a virtual environment
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-# Install the packages
+# Install the packages (the exact versions the project was tested with)
 pip install -r requirements.txt
 
 # Create your own settings file
 cp .env.example .env
 ```
 
-Steps 2 to 6 need no API keys. Only paper trading (steps 7 and 8) does.
-
-### 2. Start the app
-
-```bash
-python -m src.main
-```
-
-Expected output:
-
-```
-Beginner trading bot project is ready.
-```
-
-### 3. Download some price data
-
-```bash
-python -m src.data_loader
-```
-
-This downloads the last year of daily prices for SPY, saves them to
-`data/raw/SPY.csv`, and prints a preview: the first and last rows, the column
-names, the number of rows, and a check for missing values and columns.
-
-### 4. See the strategy's signals
-
-```bash
-python -m src.test_strategy_output
-```
-
-This loads the SPY prices from step 3 (or downloads them if the file is not
-there), runs the strategy, and prints every BUY and SELL signal, the signal
-counts, and the last 10 rows.
-
-### 5. Backtest the strategy
-
-```bash
-python -m src.backtester
-```
-
-This replays the strategy's signals on the SPY prices with $10,000 of
-simulated cash. Every simulated trade is sent to the risk manager first.
-Expected output (yours will differ):
-
-```
-========== Backtest summary ==========
-Stock:                  SPY
-Period tested:          2025-12-01 to 2026-11-27
-Starting cash:          $10,000.00
-Ending portfolio value: $10,028.12
-Total return:           +0.28%
-Number of trades:       2
-BUY trades:             1
-SELL trades:            1
-Blocked by risk rules:  0
-Buy and hold return:    +7.74%
-```
-
-It writes three files, replacing the ones from the previous run:
-
-- `reports/backtest_report.md` - a report to read, with the summary, every
-  trade, every blocked trade and its reason, and why real results would differ.
-- `logs/backtest_trades.csv` - the trade history, one row per trade.
-- `logs/backtest_blocked_trades.csv` - the trades the risk manager stopped.
-
-The return is small because the risk manager lets the strategy put at most 10%
-of the account into the stock. The buy and hold figure uses all the cash, so
-the two are not like for like. The report explains this.
-
-### 6. Open the Strategy Backtest Lab (web page)
-
-```bash
-python -m src.web_app
-```
-
-The first run downloads about 10 years of prices for 16 stocks and funds,
-which takes about a minute. Then open the address it prints, usually
-<http://localhost:8000>, in your browser. Press Ctrl+C in the terminal to stop.
-
-On the page you can choose the stock and dates, swap between six strategies,
-change the trading rules (position size, fees, slippage, next-day open, part
-shares, stop-loss, trailing stop), and read the results: charts with every
-trade marked, the trade list, and a table comparing all six strategies.
-
-It opens on the bot's own settings, so its first numbers match step 5. To
-download newer prices, run `python -m src.web_app --refresh`.
-
-### 7. Paper trading (optional, needs free Alpaca paper keys)
+### Paper trading keys
 
 Paper trading means the broker pretends: prices are real, money is simulated.
 
@@ -151,291 +110,198 @@ Test the connection. This does not place an order:
 python -m src.broker
 ```
 
-Send one tiny test order, a BUY of 1 share of SPY:
+### Phone notifications (optional)
+
+1. Install the ntfy app on your phone.
+2. Invent a long, hard-to-guess topic name, for example
+   `my-paper-bot-7f3k9x2q8m`, and subscribe to it in the app.
+3. Put the same name in `.env`: `NTFY_TOPIC=my-paper-bot-7f3k9x2q8m`
+4. Send yourself a test: `python src/notifier.py`
+
+On the public ntfy server, anyone who knows a topic name can read its messages
+and send messages to it. Treat the topic like a password. A notification only
+tells you something. Always look at the real pending trade before you decide.
+
+## Running the bot
+
+### Start the monitor
 
 ```bash
-python -m src.test_paper_order
+python src/main.py          # starts the mode set in MODE (monitor by default)
+python src/monitor.py       # the same monitor, started directly
+python src/monitor.py --once
 ```
 
-That script runs once and stops. It reads the shares the paper account already
-holds, asks the risk manager, submits the paper order only if it is allowed,
-and logs the result. If the market is closed, the order waits until it opens.
-You can cancel it in the Alpaca paper dashboard.
-
-### 8. Let the monitor watch, and approve its proposals yourself
-
-Set your watchlist in `.env`. It is your own list to choose:
+Every `POLL_INTERVAL_SECONDS` (5 minutes by default), while the market is
+open, the monitor downloads the latest 5-minute prices for `TICKER`, runs the
+strategy and logs the latest finished row's signal. Press Ctrl+C to stop it.
 
 ```
-SYMBOLS=SPY
+[2026-12-01 10:40 New York time]
+  SPY row 2026-12-01 10:30:00: close $728.32, signal BUY
+  Pending paper trade created. Approval required.
+  Proposed: BUY 10 share(s) of SPY at about $728.32. Nothing has been ordered.
+  To decide, run:  python src/approve_trade.py
 ```
 
-Start the monitor:
+While a pending trade is waiting, new alerts are paused. The same BUY signal
+is never alerted twice.
+
+### Decide on the pending trade
 
 ```bash
-python -m src.monitor            # keeps watching, checks every hour
-python -m src.monitor --once     # checks one time and stops
+python src/approve_trade.py            # show the pending trade
+python src/approve_trade.py APPROVE    # send the paper order
+python src/approve_trade.py REJECT     # send nothing
 ```
 
-On every check, for each stock, it downloads the prices, runs the strategy and
-logs the latest finished day's signal. On a BUY signal it works out a small
-quantity, asks the risk manager, and writes a **proposal** into the `pending/`
-folder. It never places an order. Press Ctrl+C to stop it.
+The word must be exactly `APPROVE` or `REJECT` in capital letters. Anything
+else changes nothing. Run with no word in a terminal, the script shows the
+trade and asks you to type one.
 
-To decide on the proposals, run this yourself:
+On `APPROVE` the risk manager is asked again with the paper account and the
+price as they are now. If it blocks the trade, nothing is sent. A pending
+trade older than `PENDING_TRADE_HOURS` (24 by default) has expired and cannot
+be approved.
+
+### Approving from your phone with Claude
+
+If you use a Claude Remote Control session on this project, the flow is:
+
+1. The notification arrives on your phone.
+2. You open the Claude app and the Remote Control session.
+3. Claude runs `python src/approve_trade.py` and shows you the pending trade.
+4. You reply `APPROVE` or `REJECT`.
+5. Claude runs `python src/approve_trade.py APPROVE` or `... REJECT`.
+
+`CLAUDE.md` in this project tells Claude the rules for that session: show the
+real pending trade first, act only on your own `APPROVE` or `REJECT` message,
+and never try to get around the risk manager.
+
+### The other modes
+
+Set `MODE` in `.env`, then run `python src/main.py`:
+
+| `MODE` | What happens |
+| --- | --- |
+| `monitor` | Keep watching and create a pending trade on a BUY signal. The default. |
+| `once` | Check the signal one time, log it, write the daily summary, and stop. |
+| `backtest` | Replay the strategy on the last year of daily prices with simulated cash. |
+
+There is no live or real-money mode. Any other value stops the bot.
+
+### Other things to run
 
 ```bash
-python -m src.approve_trade
-```
-
-For each proposal it shows what is proposed, asks the risk manager again with
-the account and price as they are now, and then waits for you:
-
-```
-  Trade:           BUY 10 share(s) of SPY
-  Estimated price: $728.32 a share (about $7,283.20 in total)
-  ...
-The risk manager allows it. The latest closing price is $728.32.
-
-Type APPROVE to send this PAPER order (simulated money).
-Type REJECT to discard the proposal.
-Press Enter to leave it waiting and decide later.
-Your decision:
-```
-
-A paper order is sent only if you type `APPROVE` in capital letters. `yes`,
-`approve`, Enter, or anything else sends nothing. There is no option that
-approves for you and no "approve all". A proposal that the risk manager blocks,
-or that is more than 24 hours old, cannot be approved at all.
-
-### 9. Write the daily summary
-
-```bash
-python -m src.daily_summary
-```
-
-This counts what was logged today (signals, paper trades, blocked trades and
-errors) and saves `reports/daily_summary.md`.
-
-### 10. Run the tests
-
-```bash
-python -m pytest
+python -m src.data_loader            # download a year of SPY and preview it
+python -m src.test_strategy_output   # see the strategy's signals on SPY
+python -m src.backtester             # backtest on SPY and write a report
+python -m src.web_app                # the Strategy Backtest Lab web page
+python -m src.test_paper_order       # create a one-share test pending trade
+python -m src.daily_summary          # write reports/daily_summary.md
+python -m src.risk_manager           # see the risk manager's examples
+python -m pytest                     # run the automated tests
 ```
 
 The tests use made-up prices and a fake broker, so they need no internet and
-no keys. A few tests check that the web page's calculations match the Python
-bot. They need Node.js and are skipped if it is not installed.
+no keys. A few tests compare the web page's calculations with the Python bot.
+They need Node.js and are skipped if it is not installed.
 
-> **Why `python -m src.main` and not `python src/main.py`?** The files in
-> `src/` import each other with lines like `from src import config`. That only
-> works when Python is started from the project root with `-m`.
+## The settings
 
-## Project structure
+All settings are in `src/config.py`, each with a comment. To change one, put a
+line with the same name in your `.env` file.
 
-```
-tradingbot/
-├── src/
-│   ├── main.py
-│   ├── config.py
-│   ├── data_loader.py
-│   ├── strategy.py
-│   ├── risk_manager.py
-│   ├── backtester.py
-│   ├── broker.py
-│   ├── logger.py
-│   ├── daily_summary.py
-│   ├── monitor.py
-│   ├── pending_trade.py
-│   ├── approve_trade.py
-│   ├── web_app.py
-│   ├── test_strategy_output.py
-│   └── test_paper_order.py
-├── data/
-│   ├── raw/
-│   └── processed/
-├── logs/
-├── reports/
-├── pending/
-├── web/
-│   ├── index.html
-│   ├── app.js
-│   └── engine.js
-├── tests/
-├── .env.example
-├── .gitignore
-├── pytest.ini
-├── requirements.txt
-└── README.md
-```
-
-### Code files in `src/`
-
-| File | What it does |
-| --- | --- |
-| `main.py` | The starting point. For now it only prints the ready message. |
-| `config.py` | All settings in one place, read from your `.env` file. Refuses any trading mode other than `paper`. |
-| `data_loader.py` | Downloads daily prices from Yahoo Finance, saves them as CSV files, and previews them. |
-| `strategy.py` | The moving average crossover: labels each day BUY, SELL or HOLD. |
-| `risk_manager.py` | Works out a position size and decides whether a trade is allowed. |
-| `backtester.py` | Replays the strategy on past prices with simulated cash, asking the risk manager before every trade. |
-| `broker.py` | Connects to an Alpaca paper account, reads the account, and can send a tiny paper order. |
-| `logger.py` | Writes the logs: signals, paper trades, blocked trades and errors. |
-| `daily_summary.py` | Counts one day's logged activity and writes a report. |
-| `monitor.py` | Watches the watchlist on a timer, logs signals, and writes a proposal on a BUY signal. Cannot place orders. |
-| `pending_trade.py` | Saves, reads and updates the proposal files in `pending/`. |
-| `approve_trade.py` | Shows each proposal, re-checks it, and sends the paper order only if you type APPROVE. |
-| `web_app.py` | Downloads prices for the web page and serves it on your computer. |
-| `test_strategy_output.py` | A script you run to see the strategy's signals on SPY. |
-| `test_paper_order.py` | A script you run to send one tiny paper order. |
-
-The two `test_...` files in `src/` are scripts you run and read. The automated
-tests, which check the code by themselves, are in the `tests/` folder.
-
-### Folders
-
-| Folder | What it is for |
-| --- | --- |
-| `src/` | All of the bot's Python code. |
-| `data/raw/` | Historical price data exactly as downloaded. |
-| `data/processed/` | For cleaned data. Not used yet. |
-| `logs/` | Log files written while the bot runs. The first place to look when something goes wrong. |
-| `reports/` | Output meant for you to read: the backtest report and the daily summary. |
-| `pending/` | Trade proposals waiting for your decision, one small readable file each, plus the monitor's notes. |
-| `web/` | The Strategy Backtest Lab page. Its price data, `prices.json`, is generated. |
-| `tests/` | Automated tests that check the code in `src/` behaves correctly. |
-
-The contents of `data/`, `logs/`, `reports/` and `pending/`, and
-`web/prices.json`, are generated by the bot, so they are ignored by git.
-
-## The risk manager
-
-`risk_manager.py` has two functions:
-
-```python
-from src.risk_manager import calculate_position_size, is_trade_allowed
-
-quantity = calculate_position_size(account_value=10000, price=50)   # 20 shares
-check = is_trade_allowed(
-    {"symbol": "SPY", "side": "BUY", "price": 50, "quantity": quantity},
-    account_value=10000,
-)
-print(check["allowed"], check["reason"])
-```
-
-`calculate_position_size` returns the whole number of shares that fit inside
-10% of the account (or another percentage you give it). It returns 0 if the
-price or the account value cannot be used.
-
-`is_trade_allowed` blocks a trade, with a plain reason, when:
-
-- the symbol is missing
-- the side is not BUY or SELL
-- the price or the quantity is missing or not above 0
-- the account value is missing or not above 0
-- the day's trades have reached the limit (3 by default)
-- a BUY would make the position larger than 10% of the account, counting
-  shares already held
-- a SELL is for more shares than are held. Selling shares you do not have is
-  called short selling, and this bot never does it
-- one of the limits is itself not a usable number, for example a position
-  limit written as `10` instead of `0.10`. A broken safety rule blocks the
-  trade instead of letting it through
-
-A SELL is not held to the position limit, because selling makes a position
-smaller. Run `python -m src.risk_manager` to see examples.
-
-The limits are set in your `.env` file: `MAX_POSITION_PCT` and
-`MAX_DAILY_TRADES`. These rules stop obvious mistakes. They do not make
-trading safe.
-
-## The backtester in your own code
-
-```python
-from src.data_loader import download_market_data
-from src.strategy import generate_signals
-from src.backtester import run_backtest, print_backtest_summary
-
-prices = download_market_data("AAPL", "2020-01-01", "2023-12-31")
-results = run_backtest(generate_signals(prices), starting_cash=10000, symbol="AAPL")
-print_backtest_summary(results)
-```
-
-The rules of the simulation:
-
-- It starts with simulated cash and zero shares.
-- On a BUY signal it plans to buy as many whole shares as fit inside the
-  position limit (10% of the account by default), and never more than the cash
-  can pay for.
-- On a SELL signal it plans to sell every share.
-- Every planned trade is sent to `is_trade_allowed` first. A blocked trade is
-  skipped, written to the log, and listed in the report.
-- A signal with nothing to act on is skipped: a SELL with no shares, or a BUY
-  while shares are already held.
-- Shares still held on the last day are valued at the last closing price.
-
-Pass `max_position_percent=1.0` to let it put the whole account in, as earlier
-versions did.
-
-It is deliberately simple, so treat the results as a learning exercise:
-
-- Trades happen at the closing price of the signal day. In reality the signal
-  is only known after the market closes, so the trade would happen the next
-  day at a different price.
-- There are no fees, taxes or price slippage.
-- There is no stop-loss.
-
-## The logs
-
-`logger.py` writes four files into `logs/`:
-
-| File | What goes in it | Written by |
+| Setting | Default | What it means |
 | --- | --- | --- |
-| `signals.csv` | Strategy signals | `log_signal(symbol, signal, price, notes="")` |
-| `trades.csv` | Paper trades that passed the risk checks | `log_trade(symbol, side, quantity, price, status, notes="")` |
-| `blocked_trades.csv` | Trades the risk manager stopped, with the reason | `log_blocked_trade(symbol, side, quantity, price, reason)` |
-| `errors.log` | Anything that went wrong | `log_error(error_message, location="")` |
+| `TICKER` | `SPY` | The one stock or fund the bot watches. An example, not a suggestion. |
+| `SHORT_WINDOW` | `20` | Rows of prices in the short moving average. |
+| `LONG_WINDOW` | `50` | Rows of prices in the long moving average. |
+| `MAX_POSITION_PERCENT` | `0.10` | The largest share of the account allowed in one stock. Write 10% as `0.10`. |
+| `MAX_DAILY_TRADES` | `3` | The most paper orders allowed in one day. |
+| `MODE` | `monitor` | What `main.py` does: `monitor`, `once` or `backtest`. |
+| `REQUIRE_APPROVAL` | `true` | A paper order needs your approval. It cannot be turned off. |
+| `ALLOW_SELL_SIGNALS` | `false` | `false`: a SELL signal is only logged. `true`: it may create a pending SELL of shares held. |
+| `POLL_INTERVAL_SECONDS` | `300` | Seconds between two checks. |
+| `DATA_INTERVAL` | `5m` | How much time one row of prices covers. |
+| `DATA_PERIOD` | `5d` | How far back to download prices each time. |
+| `MARKET_HOURS_ONLY` | `true` | Only check while the US stock market is open. |
+| `PREVENT_DUPLICATE_SIGNALS` | `true` | One BUY signal creates at most one pending trade. |
+| `PENDING_TRADE_HOURS` | `24` | How long a pending trade can wait before it expires. |
+| `STARTING_CASH` | `10000` | The simulated cash a backtest starts with. |
 
-Every row starts with the date and time. Run `python -m src.logger` to see
-example rows. They go into `logs/examples/`, so they do not mix with your real
-logs.
-
-These four logs are for paper trading activity. Backtests replay the past, so
-they keep their own files: `logs/backtest_trades.csv` and
-`logs/backtest_blocked_trades.csv`.
-
-The monitor writes `signals.csv` (once per stock per trading day) and, when
-the risk manager stops a proposal, `blocked_trades.csv`. The approval script
-and the paper order test write `trades.csv`.
+With 5-minute rows, a window of 20 means the last 100 minutes and a window of
+50 means the last 250 minutes. Signals on such short windows come and go
+quickly, and many of them will not lead anywhere.
 
 ## How a paper order can and cannot happen
 
-There are exactly two ways a paper order is sent, and both need you:
+There is exactly one way a paper order is sent:
 
-1. `python -m src.approve_trade`, after you type `APPROVE` for that one
-   proposal.
-2. `python -m src.test_paper_order`, the one-share test you start by hand.
+```
+python src/approve_trade.py APPROVE
+```
 
-Both ask `risk_manager.is_trade_allowed` first and send nothing if it says no.
-The monitor, the backtester, the daily summary and the web page have no way to
-send an order.
+and `broker.submit_paper_order()` itself refuses to send anything unless all
+of these are true:
 
-A proposal moves through these statuses, which you can see in its file:
-`pending`, then `submitted`, `failed`, `rejected`, `blocked` or `expired`.
+1. `pending/pending_trade.json` exists, has the status `APPROVED`, and is
+   exactly the order being sent. Only `approve_trade.py` sets that status.
+2. The risk manager allows the trade, checked against the paper account as it
+   is at that moment.
+3. The connection is to Alpaca's paper trading address.
+4. The order is for 10 shares or fewer.
 
-## How the web page relates to the Python bot
+The monitor, the backtester, `main.py`, the daily summary, the notifier and
+the web page have no way to send an order.
 
-The page has its own copy of the calculations, written in JavaScript in
-`web/engine.js`, so it can react instantly in the browser.
+## The risk manager
 
-- The moving average crossover, the 10% position limit and the default trading
-  rules follow `strategy.py`, `risk_manager.py` and `backtester.py`.
-  `tests/test_web_engine.py` runs both on the same prices and checks that the
-  signals, trades and daily portfolio values agree.
-- The other five strategies, the fees, slippage, next-day timing, part shares
-  and stops exist only on the page.
-- To add a stock to the page, add a line to `STOCKS` in `src/web_app.py` and
-  run `python -m src.web_app --refresh`.
+`is_trade_allowed` blocks a trade, with a plain reason, when:
+
+- the symbol is missing, or the side is not BUY or SELL
+- the price, the quantity or the account value is missing or not above 0
+- the day's orders have reached `MAX_DAILY_TRADES`
+- a BUY would make the position larger than `MAX_POSITION_PERCENT` of the
+  account, counting shares already held and orders still waiting to fill
+- a SELL is for more shares than are held (this bot never sells short)
+- one of the limits is itself not a usable number
+
+The number of orders today, the shares held and the orders still waiting all
+come from Alpaca itself, not from a local file.
+
+These rules stop obvious mistakes. They do not make trading safe.
+
+## The logs
+
+| File | What goes in it |
+| --- | --- |
+| `logs/signals.csv` | The latest signal, once for each new row of prices the monitor sees. |
+| `logs/trades.csv` | Every proposed trade that got a decision, with its status: `submitted`, `failed`, `rejected` or `expired`. |
+| `logs/blocked_trades.csv` | Trades the risk manager stopped, with the reason. |
+| `logs/errors.log` | Anything that went wrong. |
+| `logs/trading_bot.log` | General progress messages. |
+
+Backtests keep their own files: `logs/backtest_trades.csv` and
+`logs/backtest_blocked_trades.csv`.
+
+API keys and the ntfy topic are replaced with `[hidden]` before anything is
+written to a log, shown in an error, or put in a report.
+
+## The backtester and the web page
+
+`python -m src.backtester` replays the strategy on a year of daily SPY prices
+with simulated cash, sends every simulated trade through the risk manager, and
+writes `reports/backtest_report.md`.
+
+`python -m src.web_app` opens the Strategy Backtest Lab at
+<http://localhost:8000>, where you can swap between six strategies, change the
+stock, the dates and the trading rules, and see charts and tables of the
+result. It has its own copy of the calculations in `web/engine.js`, which the
+tests check against the Python strategy and backtester.
+
+Both use daily prices. The monitor uses 5-minute prices, so a backtest result
+says nothing about how the monitor's signals would have done.
 
 ## Keeping your keys safe
 
@@ -443,25 +309,20 @@ The page has its own copy of the calculations, written in JavaScript in
 - Never put keys in `.env.example`, in the code, in a chat, or in a commit.
 - Use **paper trading** keys only. `broker.py` refuses to connect unless
   `ALPACA_BASE_URL` is Alpaca's paper trading address.
-- The logs, the error messages on screen and the daily summary replace any key
-  from your `.env` file with `[hidden]`, as a safety net.
 - If a key is ever shared or committed by accident, revoke it in the Alpaca
   dashboard and create a new one.
 
-## What is not built yet
+## What to keep in mind
 
-- Proposals to sell. The monitor logs SELL signals but only proposes BUYs, so
-  nothing in the bot closes a paper position. You would do that yourself in
+- **Nothing here has been run against a real Alpaca paper account or the real
+  ntfy service yet.** The tests use fakes. Run `python -m src.broker` and
+  `python src/notifier.py` first.
+- The monitor does not know about market holidays. On a holiday it sees no
+  new prices and does nothing.
+- A BUY signal lasts for one row of prices. If the monitor is not running
+  when it appears, it is not alerted later.
+- By default nothing closes a paper position. Set `ALLOW_SELL_SIGNALS=true`
+  to let SELL signals create pending sells, or close positions yourself in
   the Alpaca paper dashboard.
-- Catching a signal the monitor was not running for. A BUY signal belongs to
-  one trading day. If the monitor is not run before the next day finishes, that
-  signal is not proposed.
-- `main.py` still only prints the ready message. The monitor is the part that
-  runs day by day.
-- A stop-loss and a daily loss limit in the Python bot. `STOP_LOSS_PCT` and
-  `MAX_DAILY_LOSS_PCT` are in `.env.example` but nothing uses them yet.
-- Counting orders that are still waiting to be filled. The paper order test
-  counts the shares already held, but not an order sent earlier that has not
-  filled yet (for example one sent while the market was closed).
-- Counting the day's trades from the broker. The daily trade limit counts rows
-  in `logs/trades.csv`, so deleting that file resets it.
+- Yahoo Finance is an unofficial, free data source. It can be late, have
+  gaps, or change without notice.

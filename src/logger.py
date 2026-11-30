@@ -40,7 +40,9 @@ TRADE_COLUMNS = ["timestamp", "symbol", "event_type", "side", "quantity", "price
 BLOCKED_COLUMNS = ["timestamp", "symbol", "event_type", "side", "quantity", "price", "status", "reason"]
 
 # The names of the settings that hold secrets. Their values are never logged.
-SECRET_SETTINGS = ["ALPACA_API_KEY", "ALPACA_SECRET_KEY"]
+# NTFY_TOPIC is the name of your private phone-notification channel. Anyone
+# who knows it could read your notifications, so it is treated as a secret.
+SECRET_SETTINGS = ["ALPACA_API_KEY", "ALPACA_SECRET_KEY", "NTFY_TOPIC"]
 
 
 def _timestamp():
@@ -120,12 +122,15 @@ def log_signal(symbol, signal, price, notes=""):
 def log_trade(symbol, side, quantity, price, status, notes=""):
     """Record one paper trade in logs/trades.csv.
 
-    Only trades that passed the risk checks belong here.
+    Only trades that passed the risk checks belong here. The status says
+    whether you then approved or rejected them.
 
     side:     "BUY" or "SELL"
     quantity: how many shares
     price:    the price per share (an estimate is fine for a market order)
-    status:   what happened to it, for example "submitted" or "failed"
+    status:   what happened to it: "submitted" (the paper order was sent),
+              "failed" (the broker refused it), "rejected" (you said no) or
+              "expired" (it waited too long)
     notes:    anything worth remembering, such as the broker's order number
     """
     return _append_csv_row(
@@ -185,48 +190,6 @@ def log_error(error_message, location=""):
     return path
 
 
-def count_trades_today():
-    """Count the paper trades already recorded in trades.csv today.
-
-    The risk manager uses this number for its daily trade limit, so it must
-    not be wrong. If trades.csv cannot be read exactly as this file wrote it
-    (for example after it was edited and re-saved in a spreadsheet program),
-    this raises ValueError instead of guessing a number that is too low.
-
-    A missing file means no trade has been logged yet, so the count is 0.
-    Trades with the status "failed" are counted too, which errs on the safe
-    side.
-    """
-    path = config.LOGS_DIR / "trades.csv"
-    if not path.exists():
-        return 0
-    today = datetime.now().strftime("%Y-%m-%d")
-    count = 0
-    # "utf-8-sig" also reads files that a spreadsheet program saved with a
-    # hidden marker at the start.
-    with open(path, newline="", encoding="utf-8-sig") as file:
-        reader = csv.DictReader(file)
-        if reader.fieldnames != TRADE_COLUMNS:
-            raise ValueError(
-                f"{path} does not start with the expected column names, so today's "
-                "trades cannot be counted. Was it edited by hand? Rename it to keep it "
-                "and let the bot start a fresh file."
-            )
-        for line_number, row in enumerate(reader, start=2):
-            timestamp = row.get("timestamp") or ""
-            try:
-                datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                raise ValueError(
-                    f"Line {line_number} of {path} has the date '{timestamp}', which is not in "
-                    "the form 2024-01-02 09:30:00, so today's trades cannot be counted."
-                ) from None
-            # Each timestamp starts with the date, so compare the first 10 letters.
-            if timestamp[:10] == today:
-                count += 1
-    return count
-
-
 def get_logger() -> logging.Logger:
     """Return the bot's general message logger.
 
@@ -279,4 +242,3 @@ if __name__ == "__main__":
         # Show the last 3 lines of each file.
         for line in example_path.read_text(encoding="utf-8").splitlines()[-3:]:
             print(line)
-    print(f"\nTrades recorded today in the examples folder: {count_trades_today()}")

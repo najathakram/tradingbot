@@ -1,204 +1,220 @@
-"""Approve or reject the trade proposals the monitor wrote.
+"""Approve or reject the pending paper trade.
+
+This is the ONLY file that can lead to a paper order being sent, and it only
+does so after an explicit decision.
 
 Run it from the project root folder:
 
-    python -m src.approve_trade
+    python src/approve_trade.py            show the pending trade
+    python src/approve_trade.py APPROVE    approve it: send the paper order
+    python src/approve_trade.py REJECT     reject it: send nothing
 
-For each proposal waiting in the pending/ folder, this script:
-1. Shows you exactly what is proposed.
-2. Refuses it if it has expired.
-3. Reads the paper account and the latest price again, and asks the risk
-   manager again (risk_manager.py). A blocked proposal cannot be approved.
-4. Asks you what to do. A paper order is sent ONLY if you type the word
-   APPROVE, in capital letters. Anything else sends nothing.
+Run in a terminal with no word after it, it shows the trade and then asks you
+to type APPROVE or REJECT.
 
-There is no way to approve from the command line, and no "approve all". Each
-order needs you to read it and type the word yourself.
+What happens on APPROVE:
+1. The pending trade must still be waiting and must not be too old.
+2. The risk manager is asked again, using the paper account and the price as
+   they are now. If it blocks the trade, nothing is sent.
+3. The paper order is sent, the trade is logged, the pending trade is
+   cleared, and the daily summary is written.
 
-This is for paper trading only. It uses simulated money. Deciding whether to
-approve is up to you. This script does not tell you what to do.
+What happens on REJECT:
+No order is sent. The rejection is logged, the pending trade is cleared, and
+the daily summary is written.
+
+The word must be exactly APPROVE or REJECT, in capital letters. Anything else
+changes nothing.
+
+This is for paper trading only. It uses simulated money. Whether to approve
+is your decision. This script does not tell you what to do.
 """
 
-from datetime import date, timedelta
+# These lines let you run this file with "python src/approve_trade.py".
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config
-from src.broker import get_account_info, get_positions, submit_paper_order
-from src.data_loader import download_market_data
-from src.logger import count_trades_today, log_blocked_trade, log_error, log_trade
-from src.pending_trade import describe_trade, is_expired, load_trades, mark_trade
-from src.risk_manager import is_trade_allowed
+from src.broker import check_trade_with_live_account, submit_paper_order
+from src.daily_summary import generate_daily_summary
+from src.data_loader import download_recent_data
+from src.logger import log_blocked_trade, log_error, log_trade
+from src.pending_trade import (
+    STARTING_STATUS,
+    clear_pending_trade,
+    describe_pending_trade,
+    is_expired,
+    load_pending_trade,
+    update_pending_trade_status,
+)
 
-# The one word that sends a paper order. It must be typed exactly like this.
+# The only two words that decide anything. They must be typed exactly.
 APPROVE_WORD = "APPROVE"
 REJECT_WORD = "REJECT"
 
 
-def get_recent_price(symbol):
-    """Return the most recent closing price, to value the trade again."""
-    today = date.today()
-    prices = download_market_data(symbol, today - timedelta(days=365), today)
-    return float(prices["Close"].iloc[-1])
+def get_latest_price(symbol):
+    """Return the most recent price, to check the trade against again."""
+    prices = download_recent_data(symbol, config.DATA_PERIOD, config.DATA_INTERVAL)
+    return round(float(prices["Close"].iloc[-1]), 2)
 
 
-def ask(question):
-    """Ask the user a question and return what they typed.
+def finish(pending, status, log_status=None, notes=""):
+    """Close a pending trade: log it, mark it, clear it, write the summary.
 
-    If nobody can answer (for example when the script is not run in a
-    terminal), this returns an empty answer, which approves nothing.
+    status:     the final status of the pending trade, for example "REJECTED"
+    log_status: the word written to logs/trades.csv, if the outcome belongs there
     """
+    if log_status:
+        log_trade(pending["symbol"], pending["side"], pending["quantity"], pending["price"], log_status, notes)
+    update_pending_trade_status(status)
+    clear_pending_trade()
+    summary = generate_daily_summary()
+    print(f"The pending trade was cleared. Daily summary written to {summary['report_path']}.")
+    print("The monitor will alert on new signals again.")
+
+
+def approve(pending):
+    """Handle an APPROVE decision. Returns what happened."""
+    # --- Step 1: ask the risk manager again, with fresh facts ---
+    # The account, the shares held and the price may all have changed since
+    # the monitor created the pending trade.
     try:
-        return input(question)
-    except EOFError:
-        return ""
-
-
-def check_with_risk_manager(trade):
-    """Ask the risk manager about a proposal, using fresh facts.
-
-    Returns (check, price) where check is the risk manager's answer, or
-    (None, None) if the facts could not be gathered. In that case the reason
-    has been printed and the proposal is left waiting.
-    """
-    # The account, the holdings and the price may all have changed since the
-    # monitor wrote the proposal, so read every one of them again.
-    account = get_account_info()
-    if account is None or account["portfolio_value"] is None:
-        return None, None
-    positions = get_positions()
-    if positions is None:
-        return None, None
-    try:
-        price = round(get_recent_price(trade["symbol"]), 2)
-        trades_today = count_trades_today()
+        price = get_latest_price(pending["symbol"])
     except (ValueError, RuntimeError) as error:
-        print(f"\nThe proposal could not be checked:\n{error}")
-        log_error(f"Proposal {trade['id']} could not be checked: {error}", location="approve_trade")
-        return None, None
+        print(f"\nThe latest price could not be read, so nothing was sent:\n{error}")
+        log_error(f"Approval stopped, no price: {error}", location="approve_trade.approve")
+        return "unchecked"
 
-    check = is_trade_allowed(
-        {
-            "symbol": trade["symbol"],
-            "side": trade["side"],
-            "price": price,
-            "quantity": trade["quantity"],
-        },
-        account_value=account["portfolio_value"],
-        current_positions=positions,
-        trades_today=trades_today,
-        max_daily_trades=config.MAX_DAILY_TRADES,
-        max_position_percent=config.MAX_POSITION_PCT,
-    )
-    return check, price
-
-
-def review_trade(trade):
-    """Go through one proposal with the user.
-
-    Returns what happened: "expired", "unchecked", "blocked", "submitted",
-    "failed", "rejected" or "waiting".
-    """
-    print("\n----------------------------------------------------------------")
-    print(describe_trade(trade))
-
-    # --- Step 1: an old proposal cannot be approved ---
-    if is_expired(trade):
-        print("\nThis proposal has EXPIRED. Its price is out of date, so it cannot be approved.")
-        mark_trade(trade, "expired", "It waited past its expiry time.")
-        return "expired"
-
-    # --- Step 2: the risk manager decides first, with fresh facts ---
-    print("\nChecking the proposal against the risk rules again...")
-    check, price = check_with_risk_manager(trade)
+    check = check_trade_with_live_account(pending["symbol"], pending["side"], pending["quantity"], price)
     if check is None:
-        print("The proposal was left waiting. Fix the problem above and run this again.")
+        print("The paper account could not be read, so nothing was sent. The trade is still pending.")
         return "unchecked"
     if not check["allowed"]:
-        print(f"\nBLOCKED by the risk manager. It cannot be approved.\nReason: {check['reason']}")
-        log_blocked_trade(trade["symbol"], trade["side"], trade["quantity"], price, check["reason"])
-        mark_trade(trade, "blocked", check["reason"])
+        print(f"\nBLOCKED by the risk manager. Nothing was sent.\nReason: {check['reason']}")
+        log_blocked_trade(pending["symbol"], pending["side"], pending["quantity"], price, check["reason"])
+        finish(pending, "BLOCKED")
         return "blocked"
-    print(f"The risk manager allows it. The latest closing price is ${price:,.2f}.")
+    print(f"The risk manager allows it. The latest price is ${price:,.2f}.")
 
-    # --- Step 3: you decide ---
-    print(
-        f"\nType {APPROVE_WORD} to send this PAPER order (simulated money).\n"
-        f"Type {REJECT_WORD} to discard the proposal.\n"
-        "Press Enter to leave it waiting and decide later."
-    )
-    answer = ask("Your decision: ").strip()
+    # --- Step 2: mark it APPROVED, then send the paper order ---
+    # broker.py refuses to send an order unless the pending trade is marked
+    # APPROVED, and it runs the risk check once more itself.
+    update_pending_trade_status("APPROVED")
+    order = submit_paper_order(pending["symbol"], pending["quantity"], pending["side"], price)
 
-    if answer == REJECT_WORD:
-        mark_trade(trade, "rejected", "You rejected it.")
-        print("Rejected. Nothing was sent.")
-        return "rejected"
-
-    if answer != APPROVE_WORD:
-        # Anything other than the exact word sends nothing.
-        if answer.upper() == APPROVE_WORD:
-            print(f"That was not in capital letters. Nothing was sent. Type {APPROVE_WORD} exactly.")
-        else:
-            print("Not approved. Nothing was sent. The proposal is still waiting.")
-        return "waiting"
-
-    # --- Step 4: you typed APPROVE, so send the paper order ---
-    order = submit_paper_order(trade["symbol"], trade["quantity"], trade["side"])
+    # --- Step 3: log the result, clear the pending trade, write the summary ---
     if order is None:
         # broker.py has already printed and logged what went wrong.
-        log_trade(
-            trade["symbol"],
-            trade["side"],
-            trade["quantity"],
-            price,
-            status="failed",
-            notes=f"approved proposal {trade['id']}, but the paper order was not accepted",
-        )
-        mark_trade(trade, "failed", "You approved it, but the broker did not accept the order.")
+        finish(pending, "FAILED", "failed", "approved, but the paper order was not sent")
         return "failed"
 
     broker_status = getattr(order.status, "value", str(order.status))
-    log_trade(
-        trade["symbol"],
-        trade["side"],
-        trade["quantity"],
-        price,
-        status="submitted",
-        notes=(
-            f"approved proposal {trade['id']}, paper order {order.id}, "
-            f"broker status {broker_status}, price is the last close (an estimate)"
-        ),
-    )
-    mark_trade(trade, "submitted", f"You approved it. Paper order {order.id}.")
     print("The paper order was sent and logged in logs/trades.csv.")
+    finish(
+        pending,
+        "SUBMITTED",
+        "submitted",
+        f"approved by the student, paper order {order.id}, broker status {broker_status}, "
+        "price is an estimate",
+    )
     return "submitted"
 
 
-def review_pending_trades():
-    """Go through every waiting proposal, one at a time."""
-    print("=== Trade proposals waiting for your decision (paper trading only) ===")
-    waiting = load_trades(status="pending")
-    if not waiting:
-        print("\nThere are no proposals waiting.")
-        print("The monitor writes one when it sees a BUY signal: python -m src.monitor")
-        return []
-
-    print(f"\n{len(waiting)} proposal(s) waiting. Each one needs its own decision.")
-    results = []
-    for trade in waiting:
-        outcome = review_trade(trade)
-        results.append((trade["id"], outcome))
-        if outcome == "unchecked":
-            # The account could not be read, so the others would fail too.
-            break
-
-    print("\n=== Summary ===")
-    for trade_id, outcome in results:
-        print(f"  {trade_id}: {outcome}")
-    return results
+def reject(pending):
+    """Handle a REJECT decision. No order is sent."""
+    print("Rejected. No order was sent.")
+    finish(pending, "REJECTED", "rejected", "rejected by the student, no order was sent")
+    return "rejected"
 
 
-# Only run when this file is started directly, not when it is imported.
-if __name__ == "__main__":
+def decide(decision=None):
+    """Show the pending trade and act on a decision.
+
+    decision: "APPROVE", "REJECT", or None to only show the trade (and, in a
+              terminal, to ask).
+    Returns a short word saying what happened.
+    """
+    print("=== Pending paper trade (simulated money only) ===")
+
+    # --- Is there a pending trade, and can it be read? ---
     try:
-        review_pending_trades()
-    except KeyboardInterrupt:
-        print("\nStopped. Nothing further was sent.")
+        pending = load_pending_trade()
+    except ValueError as error:
+        print(error)
+        if decision == REJECT_WORD:
+            clear_pending_trade()
+            print("The damaged pending trade file was removed. No order was sent.")
+            return "cleared"
+        return "unreadable"
+    if pending is None:
+        print("There is no pending trade.")
+        return "none"
+
+    print(describe_pending_trade(pending))
+
+    # --- Only a trade that is still waiting can be decided ---
+    if pending["status"] != STARTING_STATUS:
+        print(
+            f"\nThis pending trade has the status {pending['status']}, so it was already "
+            "decided once and cannot be approved again.\nCheck the Orders page of your Alpaca "
+            "PAPER dashboard to see whether an order was sent."
+        )
+        if decision == REJECT_WORD:
+            clear_pending_trade()
+            print("The pending trade was cleared. No order was sent by this command.")
+            return "cleared"
+        print("To clear it, run:  python src/approve_trade.py REJECT")
+        return "already_decided"
+
+    # --- An old pending trade cannot be approved ---
+    if is_expired(pending):
+        print("\nThis pending trade has EXPIRED. Its price is out of date, so it cannot be approved.")
+        finish(pending, "EXPIRED", "expired", "expired before a decision, no order was sent")
+        return "expired"
+
+    # --- No decision yet: ask, if there is someone at the keyboard ---
+    if decision is None:
+        if not sys.stdin.isatty():
+            print(
+                "\nTo decide, run one of:\n"
+                "    python src/approve_trade.py APPROVE\n"
+                "    python src/approve_trade.py REJECT"
+            )
+            return "waiting"
+        print(
+            f"\nType {APPROVE_WORD} to send this PAPER order (simulated money).\n"
+            f"Type {REJECT_WORD} to discard it.\n"
+            "Press Enter to leave it waiting."
+        )
+        try:
+            decision = input("Your decision: ").strip()
+        except EOFError:
+            decision = ""
+
+    # --- Act on the decision. Only the two exact words do anything. ---
+    if decision == APPROVE_WORD:
+        return approve(pending)
+    if decision == REJECT_WORD:
+        return reject(pending)
+
+    if decision.upper() in (APPROVE_WORD, REJECT_WORD):
+        print(f"'{decision}' is not in capital letters. Nothing was changed. Type it exactly.")
+    else:
+        print("No decision was made. Nothing was sent. The trade is still pending.")
+    return "waiting"
+
+
+# This lets you run:  python src/approve_trade.py [APPROVE or REJECT]
+if __name__ == "__main__":
+    # Take the word after the file name, if there is one.
+    typed = sys.argv[1] if len(sys.argv) > 1 else None
+    if len(sys.argv) > 2:
+        print("Give one word only: APPROVE or REJECT.")
+    else:
+        try:
+            decide(typed)
+        except KeyboardInterrupt:
+            print("\nStopped. Nothing further was sent.")

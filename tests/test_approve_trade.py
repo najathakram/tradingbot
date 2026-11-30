@@ -1,8 +1,8 @@
 """Tests for src/approve_trade.py.
 
-The broker, the price download and the keyboard are all replaced. The most
-important tests check that a paper order is sent only when the exact word
-APPROVE is typed, and never when the risk manager says no.
+The Alpaca connection and the price download are replaced by fakes. The real
+broker.submit_paper_order runs on top of the fake connection, so these tests
+also prove that an order needs both the approval and the risk check.
 """
 
 import csv
@@ -11,56 +11,82 @@ from types import SimpleNamespace
 
 import pytest
 
-from src import approve_trade, pending_trade
+from src import approve_trade, broker, pending_trade
+
+ALLOWED = {"allowed": True, "reason": "The trade passed every risk check."}
 
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
-    """A fake paper account worth $10,000, SPY at $10, and a scripted keyboard."""
+    """A fake paper account worth $10,000 with SPY at $10."""
     state = {
-        "orders": [],  # every order that reached the (fake) broker
-        "answers": [],  # what the user "types", in order
-        "questions": 0,
-        "account": {"portfolio_value": 10000.0},
-        "positions": {},
+        "orders": [],  # every order that reached the (fake) Alpaca
+        "account_value": "10000",
+        "positions": [],
+        "orders_today": [],
         "price": 10.0,
-        "order_ok": True,
+        "broken": None,  # set to an exception to make Alpaca unreachable
+        "submit_fails": False,
         "pending": tmp_path / "pending",
         "logs": tmp_path / "logs",
+        "reports": tmp_path / "reports",
     }
 
-    def fake_submit(symbol, qty, side):
-        state["orders"].append((symbol, qty, side))
-        if not state["order_ok"]:
-            return None
-        return SimpleNamespace(id="order-123", status=SimpleNamespace(value="accepted"))
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["paper"] is True
 
-    def fake_input(question):
-        state["questions"] += 1
-        if not state["answers"]:
-            raise EOFError  # nobody is at the keyboard
-        return state["answers"].pop(0)
+        def _check(self):
+            if state["broken"]:
+                raise state["broken"]
 
-    monkeypatch.setattr(approve_trade, "submit_paper_order", fake_submit)
-    monkeypatch.setattr(approve_trade, "get_account_info", lambda: state["account"])
-    monkeypatch.setattr(approve_trade, "get_positions", lambda: state["positions"])
-    monkeypatch.setattr(approve_trade, "get_recent_price", lambda symbol: state["price"])
-    monkeypatch.setattr("builtins.input", fake_input)
-    monkeypatch.setattr(approve_trade.config, "PENDING_DIR", state["pending"])
-    monkeypatch.setattr(approve_trade.config, "LOGS_DIR", state["logs"])
-    monkeypatch.setattr(approve_trade.config, "PENDING_TRADE_HOURS", 24)
-    monkeypatch.setattr(approve_trade.config, "MAX_POSITION_PCT", 0.10)
-    monkeypatch.setattr(approve_trade.config, "MAX_DAILY_TRADES", 3)
+        def get_account(self):
+            self._check()
+            return SimpleNamespace(
+                status=SimpleNamespace(value="ACTIVE"), buying_power="20000", cash="10000",
+                portfolio_value=state["account_value"], currency="USD", trading_blocked=False,
+            )
+
+        def get_all_positions(self):
+            self._check()
+            return state["positions"]
+
+        def get_orders(self, filter=None):
+            self._check()
+            is_open = getattr(filter.status, "value", "") == "open"
+            return [] if is_open else state["orders_today"]
+
+        def submit_order(self, order_data):
+            self._check()
+            if state["submit_fails"]:
+                raise ConnectionError("the order did not go through")
+            state["orders"].append((order_data.symbol, order_data.qty, order_data.side.value))
+            return SimpleNamespace(id="order-123", status=SimpleNamespace(value="accepted"))
+
+    monkeypatch.setattr(broker, "TradingClient", FakeClient)
+    monkeypatch.setenv("ALPACA_API_KEY", "PKTESTKEY1234567890")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "verysecretvalue987654321")
+    monkeypatch.setenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+    monkeypatch.setattr(approve_trade, "get_latest_price", lambda symbol: state["price"])
+    # By default nobody is at the keyboard.
+    monkeypatch.setattr(approve_trade.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    for name, value in {
+        "PENDING_DIR": state["pending"],
+        "LOGS_DIR": state["logs"],
+        "REPORTS_DIR": state["reports"],
+        "PENDING_TRADE_HOURS": 24,
+        "MAX_POSITION_PERCENT": 0.10,
+        "MAX_DAILY_TRADES": 3,
+        "REQUIRE_APPROVAL": True,
+    }.items():
+        monkeypatch.setattr(approve_trade.config, name, value)
     return state
 
 
-def propose(symbol="SPY", quantity=5):
-    return pending_trade.create_pending_trade(symbol, "BUY", quantity, 10.0, "2024-03-01", reason="BUY signal.")
-
-
-def status_of(trade):
-    [saved] = [t for t in pending_trade.load_trades() if t["id"] == trade["id"]]
-    return saved["status"]
+def make_pending(symbol="SPY", side="BUY", quantity=5, price=10.0):
+    return pending_trade.create_pending_trade(
+        {"symbol": symbol, "signal": side, "side": side, "quantity": quantity, "price": price}, ALLOWED
+    )
 
 
 def read_rows(path):
@@ -68,242 +94,271 @@ def read_rows(path):
         return list(csv.DictReader(file))
 
 
-# --- Only the exact word APPROVE sends an order ---
+def type_at_the_keyboard(monkeypatch, text):
+    """Pretend the student is at a terminal and types this."""
+    monkeypatch.setattr(approve_trade.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda question: text)
 
 
-def test_typing_approve_sends_the_paper_order(world, capsys):
-    trade = propose()
-    world["answers"] = ["APPROVE"]
+# --- APPROVE ---
 
-    results = approve_trade.review_pending_trades()
 
-    assert results == [(trade["id"], "submitted")]
-    assert world["orders"] == [("SPY", 5, "BUY")]
-    assert status_of(trade) == "submitted"
+def test_approve_sends_the_paper_order_logs_it_clears_it_and_writes_the_summary(world, capsys):
+    make_pending()
+
+    assert approve_trade.decide("APPROVE") == "submitted"
+
+    # The paper order was submitted.
+    assert world["orders"] == [("SPY", 5, "buy")]
+    # The approved trade was logged.
     [row] = read_rows(world["logs"] / "trades.csv")
     assert (row["symbol"], row["side"], row["quantity"], row["status"]) == ("SPY", "BUY", "5", "submitted")
-    assert f"approved proposal {trade['id']}" in row["notes"]
+    assert "approved by the student, paper order order-123" in row["notes"]
+    # The pending trade was cleared.
+    assert pending_trade.pending_trade_exists() is False
+    # The summary was generated.
+    summary = (world["reports"] / "daily_summary.md").read_text()
+    assert "| Approved paper trades | 1 |" in summary
     output = capsys.readouterr().out
     assert "BUY 5 share(s) of SPY" in output
-    assert output.index("The risk manager allows it") < output.index("The paper order was sent")
+    assert output.index("The risk manager allows it") < output.index("Submitting a PAPER order")
+    assert "The monitor will alert on new signals again." in output
+
+
+def test_the_order_is_only_sent_while_the_trade_is_marked_approved(world, monkeypatch):
+    make_pending()
+    statuses_at_submit = []
+    real_submit = broker.submit_paper_order
+
+    def watch(symbol, qty, side, price):
+        statuses_at_submit.append(pending_trade.load_pending_trade()["status"])
+        return real_submit(symbol, qty, side, price)
+
+    monkeypatch.setattr(approve_trade, "submit_paper_order", watch)
+
+    approve_trade.decide("APPROVE")
+
+    assert statuses_at_submit == ["APPROVED"]
+
+
+# --- REJECT ---
+
+
+def test_reject_sends_nothing_logs_it_clears_it_and_writes_the_summary(world, capsys):
+    make_pending()
+
+    assert approve_trade.decide("REJECT") == "rejected"
+
+    assert world["orders"] == []
+    [row] = read_rows(world["logs"] / "trades.csv")
+    assert (row["symbol"], row["status"]) == ("SPY", "rejected")
+    assert "rejected by the student, no order was sent" in row["notes"]
+    assert pending_trade.pending_trade_exists() is False
+    summary = (world["reports"] / "daily_summary.md").read_text()
+    assert "| Rejected or expired trades | 1 |" in summary
+    assert "| Approved paper trades | 0 |" in summary
+    assert "Rejected. No order was sent." in capsys.readouterr().out
+
+
+def test_reject_works_even_when_alpaca_cannot_be_reached(world):
+    make_pending()
+    world["broken"] = ConnectionError("network is down")
+
+    assert approve_trade.decide("REJECT") == "rejected"
+    assert pending_trade.pending_trade_exists() is False
+
+
+# --- Only the exact words do anything ---
 
 
 @pytest.mark.parametrize(
-    "typed",
-    ["approve", "Approve", "APPROVE!", "APPROVED", "yes", "y", "YES", "ok", "1", "", "   ", "A", "APPROVE SPY", "APROVE"],
+    "word",
+    ["approve", "Approve", "APPROVED", "APPROVE!", "yes", "y", "YES", "ok", "1", "", "  ", "APROVE", "reject", "Reject", "NO"],
 )
-def test_anything_else_sends_nothing(world, typed):
-    trade = propose()
-    world["answers"] = [typed]
+def test_any_other_word_changes_nothing(world, word):
+    make_pending()
 
-    results = approve_trade.review_pending_trades()
+    assert approve_trade.decide(word) == "waiting"
 
-    assert results == [(trade["id"], "waiting")]
     assert world["orders"] == []
-    assert status_of(trade) == "pending"  # still waiting for a real decision
+    assert pending_trade.load_pending_trade()["status"] == "PENDING_APPROVAL"
     assert not (world["logs"] / "trades.csv").exists()
 
 
-def test_lower_case_approve_explains_the_capital_letters(world, capsys):
-    propose()
-    world["answers"] = ["approve"]
+def test_lower_case_is_explained(world, capsys):
+    make_pending()
 
-    approve_trade.review_pending_trades()
+    approve_trade.decide("approve")
 
-    assert "That was not in capital letters. Nothing was sent." in capsys.readouterr().out
+    assert "'approve' is not in capital letters. Nothing was changed." in capsys.readouterr().out
 
 
-def test_spaces_around_the_word_are_forgiven(world):
-    propose()
-    world["answers"] = ["  APPROVE  "]
+def test_showing_the_trade_decides_nothing(world, capsys):
+    make_pending()
 
-    approve_trade.review_pending_trades()
+    assert approve_trade.decide() == "waiting"
 
+    assert world["orders"] == []
+    assert pending_trade.load_pending_trade()["status"] == "PENDING_APPROVAL"
+    output = capsys.readouterr().out
+    assert "BUY 5 share(s) of SPY" in output
+    assert "python src/approve_trade.py APPROVE" in output
+    assert "python src/approve_trade.py REJECT" in output
+
+
+def test_typing_approve_at_the_keyboard_works(world, monkeypatch):
+    make_pending()
+    type_at_the_keyboard(monkeypatch, "APPROVE")
+
+    assert approve_trade.decide() == "submitted"
     assert len(world["orders"]) == 1
 
 
-def test_nobody_at_the_keyboard_sends_nothing(world):
-    trade = propose()
-    world["answers"] = []  # input() fails, as it does without a terminal
+def test_pressing_enter_at_the_keyboard_leaves_it_waiting(world, monkeypatch):
+    make_pending()
+    type_at_the_keyboard(monkeypatch, "")
 
-    assert approve_trade.review_pending_trades() == [(trade["id"], "waiting")]
+    assert approve_trade.decide() == "waiting"
     assert world["orders"] == []
-
-
-def test_typing_reject_discards_the_proposal(world):
-    trade = propose()
-    world["answers"] = ["REJECT"]
-
-    assert approve_trade.review_pending_trades() == [(trade["id"], "rejected")]
-    assert world["orders"] == []
-    assert status_of(trade) == "rejected"
-    # A rejected proposal is not offered again.
-    world["answers"] = ["APPROVE"]
-    assert approve_trade.review_pending_trades() == []
-    assert world["orders"] == []
-
-
-def test_each_proposal_needs_its_own_approval(world):
-    first = propose("AAA")
-    second = propose("BBB")
-    world["answers"] = ["APPROVE", ""]
-
-    results = approve_trade.review_pending_trades()
-
-    assert results == [(first["id"], "submitted"), (second["id"], "waiting")]
-    assert world["orders"] == [("AAA", 5, "BUY")]
-    assert world["questions"] == 2
-
-
-def test_an_approved_proposal_cannot_be_approved_twice(world):
-    propose()
-    world["answers"] = ["APPROVE"]
-    approve_trade.review_pending_trades()
-
-    world["answers"] = ["APPROVE"]
-    assert approve_trade.review_pending_trades() == []
-    assert len(world["orders"]) == 1
+    assert pending_trade.pending_trade_exists() is True
 
 
 # --- The risk manager is never bypassed ---
 
 
-def test_the_risk_manager_is_asked_again_with_fresh_facts(world, monkeypatch):
-    asked = []
+def test_a_trade_the_risk_manager_blocks_is_not_sent(world, capsys):
+    make_pending()
+    world["positions"] = [SimpleNamespace(symbol="SPY", qty="100")]  # already at the 10% limit
 
-    def spy_on_risk_manager(trade, **facts):
-        asked.append((dict(trade), facts))
-        return {"allowed": True, "reason": "ok"}
-
-    monkeypatch.setattr(approve_trade, "is_trade_allowed", spy_on_risk_manager)
-    propose()
-    world["price"] = 12.5  # the price moved since the proposal was written
-    world["positions"] = {"SPY": 2.0}
-    world["answers"] = [""]
-
-    approve_trade.review_pending_trades()
-
-    [(trade, facts)] = asked
-    assert trade == {"symbol": "SPY", "side": "BUY", "price": 12.5, "quantity": 5}
-    assert facts == {
-        "account_value": 10000.0,
-        "current_positions": {"SPY": 2.0},
-        "trades_today": 0,
-        "max_daily_trades": 3,
-        "max_position_percent": 0.10,
-    }
-
-
-def test_a_blocked_proposal_cannot_be_approved(world, capsys):
-    trade = propose()
-    world["positions"] = {"SPY": 100.0}  # already at the 10% limit
-    world["answers"] = ["APPROVE"]  # even if the user would type it
-
-    assert approve_trade.review_pending_trades() == [(trade["id"], "blocked")]
+    assert approve_trade.decide("APPROVE") == "blocked"
 
     assert world["orders"] == []
-    assert world["questions"] == 0  # the question is never even asked
-    assert status_of(trade) == "blocked"
-    assert "BLOCKED by the risk manager. It cannot be approved." in capsys.readouterr().out
-    [row] = read_rows(world["logs"] / "blocked_trades.csv")
-    assert "more than the limit of $1,000.00" in row["reason"]
+    assert pending_trade.pending_trade_exists() is False
+    assert "BLOCKED by the risk manager. Nothing was sent." in capsys.readouterr().out
+    assert "more than the limit of $1,000.00" in read_rows(world["logs"] / "blocked_trades.csv")[0]["reason"]
+    assert "| Blocked trades | 1 |" in (world["reports"] / "daily_summary.md").read_text()
 
 
-def test_a_price_rise_since_the_proposal_can_block_it(world):
-    trade = propose(quantity=10)  # $100 when proposed
+def test_a_price_rise_since_the_signal_can_block_it(world):
+    make_pending(quantity=10)  # $100 when proposed
     world["price"] = 150.0  # now 10 shares would be $1,500, over the $1,000 limit
-    world["answers"] = ["APPROVE"]
 
-    assert approve_trade.review_pending_trades() == [(trade["id"], "blocked")]
+    assert approve_trade.decide("APPROVE") == "blocked"
     assert world["orders"] == []
 
 
-def test_the_daily_trade_limit_applies_to_approvals(world):
-    trades = [propose(symbol) for symbol in ["AAA", "BBB", "CCC", "DDD"]]
-    world["answers"] = ["APPROVE"] * 4
+def test_the_daily_order_limit_applies(world):
+    make_pending()
+    world["orders_today"] = ["an order"] * 3
 
-    results = approve_trade.review_pending_trades()
-
-    assert [outcome for _, outcome in results] == ["submitted", "submitted", "submitted", "blocked"]
-    assert len(world["orders"]) == 3
-    assert status_of(trades[3]) == "blocked"
-
-
-def test_a_proposal_edited_by_hand_is_still_checked(world):
-    trade = propose()
-    trade["quantity"] = 5000  # someone edited the file to a huge order
-    pending_trade.save_trade(trade)
-    world["answers"] = ["APPROVE"]
-
-    assert approve_trade.review_pending_trades() == [(trade["id"], "blocked")]
+    assert approve_trade.decide("APPROVE") == "blocked"
     assert world["orders"] == []
 
 
-# --- Expiry and failures ---
+def test_a_pending_file_edited_to_a_huge_order_is_not_sent(world):
+    pending = make_pending()
+    pending["quantity"] = 5000
+    pending_trade._save(pending)
+
+    assert approve_trade.decide("APPROVE") == "blocked"
+    assert world["orders"] == []
 
 
-def test_an_expired_proposal_cannot_be_approved(world, capsys):
-    trade = propose()
-    trade["expires_at"] = (datetime.now() - timedelta(minutes=1)).strftime(pending_trade.TIME_FORMAT)
-    pending_trade.save_trade(trade)
-    world["answers"] = ["APPROVE"]
+def test_nothing_is_sent_when_alpaca_cannot_be_reached(world, capsys):
+    make_pending()
+    world["broken"] = ConnectionError("network is down")
 
-    assert approve_trade.review_pending_trades() == [(trade["id"], "expired")]
+    assert approve_trade.decide("APPROVE") == "unchecked"
 
     assert world["orders"] == []
-    assert world["questions"] == 0
-    assert status_of(trade) == "expired"
-    assert "has EXPIRED" in capsys.readouterr().out
+    assert pending_trade.load_pending_trade()["status"] == "PENDING_APPROVAL"  # still waiting
+    assert "nothing was sent. The trade is still pending." in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("missing", ["account", "positions"])
-def test_nothing_is_decided_when_the_account_cannot_be_read(world, missing):
-    first = propose("AAA")
-    propose("BBB")
-    world[missing] = None
-    world["answers"] = ["APPROVE", "APPROVE"]
+def test_nothing_is_sent_without_a_fresh_price(world, monkeypatch):
+    make_pending()
 
-    results = approve_trade.review_pending_trades()
-
-    # It stops at the first one, and both stay waiting.
-    assert results == [(first["id"], "unchecked")]
-    assert world["orders"] == []
-    assert world["questions"] == 0
-    assert [t["status"] for t in pending_trade.load_trades()] == ["pending", "pending"]
-
-
-def test_a_missing_price_leaves_the_proposal_waiting(world, monkeypatch):
     def no_price(symbol):
         raise ValueError("No data was downloaded for 'SPY'")
 
-    monkeypatch.setattr(approve_trade, "get_recent_price", no_price)
-    trade = propose()
-    world["answers"] = ["APPROVE"]
+    monkeypatch.setattr(approve_trade, "get_latest_price", no_price)
 
-    assert approve_trade.review_pending_trades() == [(trade["id"], "unchecked")]
+    assert approve_trade.decide("APPROVE") == "unchecked"
     assert world["orders"] == []
-    assert status_of(trade) == "pending"
+    assert pending_trade.pending_trade_exists() is True
 
 
-def test_an_order_the_broker_refuses_is_marked_failed(world):
-    trade = propose()
-    world["order_ok"] = False
-    world["answers"] = ["APPROVE"]
+# --- Things that cannot be approved ---
 
-    assert approve_trade.review_pending_trades() == [(trade["id"], "failed")]
-    assert status_of(trade) == "failed"
+
+def test_an_expired_trade_cannot_be_approved(world, capsys):
+    pending = make_pending()
+    pending["timestamp"] = (datetime.now() - timedelta(hours=25)).strftime(pending_trade.TIME_FORMAT)
+    pending_trade._save(pending)
+
+    assert approve_trade.decide("APPROVE") == "expired"
+
+    assert world["orders"] == []
+    assert pending_trade.pending_trade_exists() is False
+    assert read_rows(world["logs"] / "trades.csv")[0]["status"] == "expired"
+    assert "has EXPIRED" in capsys.readouterr().out
+
+
+def test_a_trade_cannot_be_approved_twice(world):
+    make_pending()
+    assert approve_trade.decide("APPROVE") == "submitted"
+
+    assert approve_trade.decide("APPROVE") == "none"
+    assert len(world["orders"]) == 1
+
+
+@pytest.mark.parametrize("status", ["APPROVED", "SUBMITTED", "FAILED", "REJECTED", "BLOCKED", "EXPIRED"])
+def test_a_trade_that_was_already_decided_cannot_be_approved(world, capsys, status):
+    make_pending()
+    pending_trade.update_pending_trade_status(status)
+
+    assert approve_trade.decide("APPROVE") == "already_decided"
+
+    assert world["orders"] == []
+    assert "cannot be approved again" in capsys.readouterr().out
+    # REJECT clears the leftover file, without sending anything.
+    assert approve_trade.decide("REJECT") == "cleared"
+    assert pending_trade.pending_trade_exists() is False
+    assert world["orders"] == []
+
+
+def test_no_pending_trade_is_explained(world, capsys):
+    assert approve_trade.decide("APPROVE") == "none"
+    assert approve_trade.decide("REJECT") == "none"
+    assert approve_trade.decide() == "none"
+    assert world["orders"] == []
+    assert "There is no pending trade." in capsys.readouterr().out
+
+
+def test_a_damaged_pending_file_cannot_be_approved_but_can_be_cleared(world):
+    world["pending"].mkdir()
+    (world["pending"] / "pending_trade.json").write_text('{"status": "APPROVED", "quantity": 1')
+
+    assert approve_trade.decide("APPROVE") == "unreadable"
+    assert world["orders"] == []
+    assert approve_trade.decide("REJECT") == "cleared"
+    assert pending_trade.pending_trade_exists() is False
+
+
+def test_an_order_alpaca_refuses_is_logged_as_failed_and_cleared(world):
+    make_pending()
+    world["submit_fails"] = True
+
+    assert approve_trade.decide("APPROVE") == "failed"
+
+    assert world["orders"] == []
     assert read_rows(world["logs"] / "trades.csv")[0]["status"] == "failed"
+    assert pending_trade.pending_trade_exists() is False
 
 
-def test_no_proposals_is_explained(world, capsys):
-    assert approve_trade.review_pending_trades() == []
-    assert "There are no proposals waiting." in capsys.readouterr().out
+def test_an_approved_sell_of_held_shares_is_sent(world):
+    make_pending(side="SELL", quantity=4)
+    world["positions"] = [SimpleNamespace(symbol="SPY", qty="4")]
 
-
-def test_there_is_no_shortcut_around_typing_the_word():
-    source = (approve_trade.config.PROJECT_ROOT / "src" / "approve_trade.py").read_text()
-
-    # No command-line options at all, so nothing like --yes can exist.
-    assert "argparse" not in source
-    assert "sys.argv" not in source
-    assert approve_trade.APPROVE_WORD == "APPROVE"
+    assert approve_trade.decide("APPROVE") == "submitted"
+    assert world["orders"] == [("SPY", 4, "sell")]

@@ -223,3 +223,66 @@ def test_preview_of_an_empty_table_does_not_crash(capsys):
     output = capsys.readouterr().out
     assert "4. Number of rows: 0\n" in output
     assert "Problem: these columns are missing: Open, High, Low, Close, Volume" in output
+
+
+# --- download_recent_data: short-interval prices for the monitor ---
+
+
+def make_intraday_frame() -> pd.DataFrame:
+    """Three 5-minute rows shaped like what yfinance returns."""
+    index = pd.DatetimeIndex(
+        ["2024-01-02 09:35", "2024-01-02 09:30", "2024-01-02 09:40"], tz="America/New_York", name="Datetime"
+    )
+    return pd.DataFrame(
+        {"Open": [2.0, 1.0, 3.0], "High": [2.5, 1.5, 3.5], "Low": [1.5, 0.5, 2.5], "Close": [2.2, 1.2, 3.2], "Volume": [20, 10, 30]},
+        index=index,
+    )
+
+
+def test_recent_data_keeps_the_time_of_each_row(fake_yahoo):
+    fake_yahoo["frames"]["SPY"] = make_intraday_frame()
+
+    prices = data_loader.download_recent_data(" spy ", period="5d", interval="5m")
+
+    assert list(prices.columns) == ["Open", "High", "Low", "Close", "Volume"]
+    assert prices.index.name == "Datetime"
+    assert prices.index.tz is None  # New York time, without the label
+    assert [str(time) for time in prices.index] == [
+        "2024-01-02 09:30:00",
+        "2024-01-02 09:35:00",
+        "2024-01-02 09:40:00",
+    ]
+    assert list(prices["Close"]) == [1.2, 2.2, 3.2]
+
+
+def test_recent_data_asks_for_the_period_and_interval(fake_yahoo):
+    fake_yahoo["frames"]["SPY"] = make_intraday_frame()
+
+    data_loader.download_recent_data("SPY", period="1mo", interval="15m")
+
+    symbol, kwargs = fake_yahoo["calls"][0]
+    assert symbol == "SPY"
+    assert (kwargs["period"], kwargs["interval"]) == ("1mo", "15m")
+    assert kwargs["prepost"] is False
+
+
+def test_recent_data_is_saved_beside_the_daily_file(fake_yahoo):
+    fake_yahoo["frames"]["SPY"] = make_intraday_frame()
+
+    data_loader.download_recent_data("SPY", period="5d", interval="5m")
+
+    lines = (fake_yahoo["raw_dir"] / "SPY_5m.csv").read_text().splitlines()
+    assert lines[0] == "Datetime,Open,High,Low,Close,Volume"
+    assert lines[1] == "2024-01-02 09:30:00,1.0,1.5,0.5,1.2,10"
+    assert not (fake_yahoo["raw_dir"] / "SPY.csv").exists()
+
+
+def test_recent_data_with_nothing_returned_gives_a_friendly_error(fake_yahoo):
+    with pytest.raises(ValueError, match="No data was downloaded for 'NOPE'"):
+        data_loader.download_recent_data("NOPE")
+
+
+def test_recent_data_rejects_things_that_are_not_tickers(fake_yahoo):
+    with pytest.raises(ValueError, match="does not look like a ticker symbol"):
+        data_loader.download_recent_data("../etc/passwd")
+    assert fake_yahoo["calls"] == []

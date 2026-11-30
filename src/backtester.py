@@ -534,7 +534,7 @@ if __name__ == "__main__":
             spy_signals,
             config.STARTING_CASH,
             symbol="SPY",
-            max_position_percent=config.MAX_POSITION_PCT,
+            max_position_percent=config.MAX_POSITION_PERCENT,
             max_daily_trades=config.MAX_DAILY_TRADES,
         )
     except (ValueError, RuntimeError) as error:

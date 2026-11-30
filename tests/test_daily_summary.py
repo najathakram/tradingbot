@@ -25,6 +25,8 @@ def log_a_busy_day():
     logger.log_signal("MSFT", "HOLD", 400)
     logger.log_trade("SPY", "BUY", 1, 500, status="submitted", notes="paper order 1")
     logger.log_trade("AAPL", "SELL", 2, 199, status="failed", notes="paper order was not accepted")
+    logger.log_trade("MSFT", "BUY", 1, 400, status="rejected", notes="rejected by the student")
+    logger.log_trade("MSFT", "BUY", 1, 401, status="expired", notes="expired before a decision")
     logger.log_blocked_trade("SPY", "BUY", 100, 500, reason="The position would be too large.")
     logger.log_blocked_trade("MSFT", "BUY", 50, 400, reason="The position would be too large.")
     logger.log_blocked_trade("SPY", "BUY", 1, 500, reason="The daily limit of 3 trades has been reached.")
@@ -42,8 +44,9 @@ def test_counts_everything_that_was_logged_today(temporary_folders):
         "buy_signals": 1,
         "sell_signals": 1,
         "hold_signals": 3,
-        "total_paper_trades": 5,
+        "total_paper_trades": 7,
         "approved_paper_trades": 2,
+        "rejected_trades": 2,
         "blocked_trades": 3,
         "errors": 1,
         "report_path": temporary_folders / "reports" / "daily_summary.md",
@@ -60,12 +63,14 @@ def test_writes_a_markdown_report(temporary_folders):
     assert "| BUY signals | 1 |" in report
     assert "| SELL signals | 1 |" in report
     assert "| HOLD signals | 3 |" in report
-    assert "| Total paper trades (approved + blocked) | 5 |" in report
+    assert "| Total paper trades (approved + rejected + blocked) | 7 |" in report
     assert "| Approved paper trades | 2 |" in report
+    assert "| Rejected or expired trades | 2 |" in report
     assert "| Blocked trades | 3 |" in report
     assert "| Errors | 1 |" in report
     assert "| SPY | BUY | 1 | 500 | submitted | paper order 1 |" in report
-    assert "By status: failed: 1, submitted: 1." in report
+    assert "By status: expired: 1, failed: 1, rejected: 1, submitted: 1." in report
+    assert "| MSFT | BUY | 1 | 400 | rejected | rejected by the student |" in report
     assert "| MSFT | BUY | 50 | 400 | The position would be too large. |" in report
     assert "| error | broker | Could not reach the broker" in report
 
@@ -81,6 +86,7 @@ def test_the_report_has_the_review_section_and_the_reminder(temporary_folders):
     assert 'The most common reason was: "The position would be too large."' in review
     assert "1 approved trade(s) have the status `failed`" in review
     assert "Alpaca PAPER dashboard" in review
+    assert "2 proposed trade(s) were rejected or expired." in review
     assert "Educational paper trading only" in report
     assert "not financial advice" in report
     assert "is a\nrecommendation to buy or sell anything" in report
@@ -106,7 +112,7 @@ def test_an_empty_day_still_gives_a_report(temporary_folders):
     assert "Nothing was logged on this day." in report
     assert "## What To Review Next" in report
     assert "Nothing was logged today." in report
-    assert "## Approved paper trades" not in report
+    assert "## Proposed trades and what was decided" not in report
 
 
 def test_only_the_chosen_day_is_counted(temporary_folders):

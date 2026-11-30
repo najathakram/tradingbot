@@ -97,17 +97,22 @@ def generate_daily_summary(summary_date=None):
     status_counts = Counter((row.get("status") or "unknown").lower() for row in trades)
     reason_counts = Counter(row.get("reason") or "no reason given" for row in blocked)
 
+    # trades.csv holds every proposed trade that passed the risk checks and
+    # then got a decision. The status says which: you approved it ("submitted"
+    # or "failed"), or it was never sent ("rejected" or "expired").
+    not_sent = status_counts["rejected"] + status_counts["expired"]
+
     counts = {
         "date": day_text,
         "total_signals": len(signals),
         "buy_signals": signal_counts["BUY"],
         "sell_signals": signal_counts["SELL"],
         "hold_signals": signal_counts["HOLD"],
-        # Every trade the bot tried to make: the ones that passed the risk
-        # checks plus the ones that were blocked.
+        # Every trade the bot proposed: approved, rejected or expired, plus
+        # the ones the risk manager blocked.
         "total_paper_trades": len(trades) + len(blocked),
-        # trades.csv only holds trades that passed the risk checks.
-        "approved_paper_trades": len(trades),
+        "approved_paper_trades": len(trades) - not_sent,
+        "rejected_trades": not_sent,
         "blocked_trades": len(blocked),
         "errors": len(errors),
     }
@@ -128,8 +133,9 @@ def generate_daily_summary(summary_date=None):
         f"| BUY signals | {counts['buy_signals']} |",
         f"| SELL signals | {counts['sell_signals']} |",
         f"| HOLD signals | {counts['hold_signals']} |",
-        f"| Total paper trades (approved + blocked) | {counts['total_paper_trades']} |",
+        f"| Total paper trades (approved + rejected + blocked) | {counts['total_paper_trades']} |",
         f"| Approved paper trades | {counts['approved_paper_trades']} |",
+        f"| Rejected or expired trades | {counts['rejected_trades']} |",
         f"| Blocked trades | {counts['blocked_trades']} |",
         f"| Errors | {counts['errors']} |",
         "",
@@ -141,10 +147,11 @@ def generate_daily_summary(summary_date=None):
     # The paper trades that passed the risk checks.
     if trades:
         lines += [
-            "## Approved paper trades",
+            "## Proposed trades and what was decided",
             "",
-            "These passed the risk checks and were sent to the paper account. The",
-            "status shows what happened next.",
+            "These passed the risk checks. The status shows what happened next:",
+            "`submitted` and `failed` were approved by you, `rejected` and `expired`",
+            "were never sent.",
             "",
             "| Time | Symbol | Side | Quantity | Price | Status | Notes |",
             "| --- | --- | --- | --- | --- | --- | --- |",
@@ -202,10 +209,15 @@ def generate_daily_summary(summary_date=None):
             f"{failed} approved trade(s) have the status `failed`. "
             "Look in the errors for what the broker said."
         )
-    if trades:
+    if counts["approved_paper_trades"]:
         review.append(
             "Compare `logs/trades.csv` with the Orders page of your Alpaca PAPER "
             "dashboard and check that they agree."
+        )
+    if not_sent:
+        review.append(
+            f"{not_sent} proposed trade(s) were rejected or expired. Look back at what "
+            "the signal was and why you decided as you did."
         )
     acted_signals = counts["buy_signals"] + counts["sell_signals"]
     if acted_signals and not (trades or blocked):

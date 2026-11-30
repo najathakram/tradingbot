@@ -125,18 +125,6 @@ def test_placeholder_keys_do_not_hide_ordinary_words(temporary_logs, monkeypatch
     assert "the key was missing" in (temporary_logs / "errors.log").read_text()
 
 
-def test_count_trades_today(temporary_logs):
-    assert logger.count_trades_today() == 0  # no file yet
-
-    logger.log_trade("SPY", "BUY", 1, 10, status="submitted")
-    logger.log_trade("SPY", "SELL", 1, 11, status="failed")
-    # A row from an earlier day must not be counted.
-    with open(temporary_logs / "trades.csv", "a", newline="") as file:
-        file.write("2020-01-02 10:00:00,SPY,trade,BUY,1,10,submitted,old\n")
-
-    assert logger.count_trades_today() == 2
-
-
 @pytest.mark.parametrize(
     "stored_key, shown_in_error",
     [
@@ -156,27 +144,11 @@ def test_keys_are_hidden_in_every_form_an_error_can_show_them(temporary_logs, mo
     assert "secretvalue" not in logger.hide_secrets(f"value {shown_in_error} here")
 
 
-def test_count_trades_today_reads_a_file_saved_by_a_spreadsheet_program(temporary_logs):
-    logger.log_trade("SPY", "BUY", 1, 10, status="submitted")
-    path = temporary_logs / "trades.csv"
-    # Spreadsheet programs can add a hidden marker at the start of the file.
-    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+def test_the_notification_topic_is_hidden_too(temporary_logs, monkeypatch):
+    monkeypatch.setenv("NTFY_TOPIC", "my-paper-bot-7f3k9x2q8m")
 
-    assert logger.count_trades_today() == 1
+    logger.log_error("could not reach https://ntfy.sh/my-paper-bot-7f3k9x2q8m")
 
-
-def test_count_trades_today_refuses_to_guess_when_the_header_is_wrong(temporary_logs):
-    temporary_logs.mkdir()
-    (temporary_logs / "trades.csv").write_text("2024-01-02 09:30:00,SPY,trade,BUY,1,10,submitted,\n")
-
-    with pytest.raises(ValueError, match="does not start with the expected column names"):
-        logger.count_trades_today()
-
-
-def test_count_trades_today_refuses_to_guess_when_a_date_was_changed(temporary_logs):
-    logger.log_trade("SPY", "BUY", 1, 10, status="submitted")
-    with open(temporary_logs / "trades.csv", "a", newline="") as file:
-        file.write("30/11/2026 09:30,SPY,trade,BUY,1,10,submitted,edited in a spreadsheet\n")
-
-    with pytest.raises(ValueError, match="Line 3 .* has the date '30/11/2026 09:30'"):
-        logger.count_trades_today()
+    text = (temporary_logs / "errors.log").read_text()
+    assert "my-paper-bot-7f3k9x2q8m" not in text
+    assert "https://ntfy.sh/[hidden]" in text

@@ -7,6 +7,9 @@ is simulated. Nothing in this file can use real money:
 - The address in your .env file must be Alpaca's paper trading address, or
   the connection is refused.
 - Orders are limited to a few shares, because they are only for testing.
+- An order is only sent for a pending trade that you approved, and only
+  after the risk manager has allowed it. submit_paper_order() checks both
+  itself, so no other file can skip them.
 
 Before using this file:
 1. Create a free Alpaca account and open the PAPER trading dashboard.
@@ -23,15 +26,18 @@ import math
 import os
 import uuid
 
+import pandas as pd
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderSide, TimeInForce
-from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
+from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest
 from dotenv import load_dotenv
 
 # Importing config also checks that TRADING_MODE is "paper".
-from src import config  # noqa: F401  (imported for that safety check)
-from src.logger import hide_secrets, log_error
+from src import config
+from src.logger import hide_secrets, log_blocked_trade, log_error
+from src.pending_trade import load_pending_trade
+from src.risk_manager import is_trade_allowed
 
 # Read the .env file so os.getenv() below can see the keys. The keys are only
 # ever read from there. They are never written in the code or printed.
@@ -202,7 +208,139 @@ def get_positions():
     return {position.symbol: float(position.qty) for position in positions}
 
 
-def submit_paper_order(symbol, qty, side):
+def _order_side(order):
+    """Return "BUY" or "SELL" for an order from Alpaca."""
+    return str(getattr(order.side, "value", order.side)).upper()
+
+
+def get_open_orders():
+    """Read the paper orders that were sent but have not been filled yet.
+
+    An order sent while the market is closed waits until it opens. Until then
+    it is not a position, but it soon will be, so the risk checks must count it.
+
+    Returns a list of dictionaries such as
+        [{"symbol": "SPY", "side": "BUY", "quantity": 1.0}]
+    where quantity is the part of the order that is still waiting. Returns
+    None if the orders could not be read (the reason has been printed).
+    """
+    client = get_trading_client()
+    if client is None:
+        return None
+    try:
+        orders = client.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500))
+    except Exception as error:  # explain any failure instead of crashing
+        _explain_broker_error(error, "read the paper account's open orders")
+        return None
+    waiting = []
+    for order in orders:
+        still_waiting = float(order.qty or 0) - float(order.filled_qty or 0)
+        if still_waiting > 0:
+            waiting.append({"symbol": order.symbol, "side": _order_side(order), "quantity": still_waiting})
+    return waiting
+
+
+def get_shares_for_risk_check(side):
+    """Return the shares the risk manager should treat as held, per symbol.
+
+    Orders that are still waiting are counted as if they had already filled:
+    - before a BUY:  shares held PLUS shares in waiting BUY orders, so two
+      orders in a row cannot add up to more than the position limit.
+    - before a SELL: shares held MINUS shares in waiting SELL orders, so the
+      same shares cannot be sold twice.
+
+    Returns a dictionary such as {"SPY": 4.0}, or None if the paper account
+    could not be read.
+    """
+    positions = get_positions()
+    if positions is None:
+        return None
+    open_orders = get_open_orders()
+    if open_orders is None:
+        return None
+    shares = dict(positions)
+    for order in open_orders:
+        if order["side"] != side:
+            continue
+        change = order["quantity"] if side == "BUY" else -order["quantity"]
+        shares[order["symbol"]] = shares.get(order["symbol"], 0.0) + change
+    return shares
+
+
+def count_orders_today():
+    """Count the paper orders sent today, according to Alpaca itself.
+
+    "Today" is the trading day in New York. Every order counts, whatever
+    happened to it afterwards, which errs on the safe side.
+
+    Returns a whole number, or None if the orders could not be read.
+    """
+    client = get_trading_client()
+    if client is None:
+        return None
+    # Midnight at the start of today, New York time.
+    start_of_day = pd.Timestamp.now(tz="America/New_York").normalize().to_pydatetime()
+    try:
+        orders = client.get_orders(
+            filter=GetOrdersRequest(status=QueryOrderStatus.ALL, after=start_of_day, limit=500)
+        )
+    except Exception as error:  # explain any failure instead of crashing
+        _explain_broker_error(error, "count today's paper orders")
+        return None
+    return len(orders)
+
+
+def check_trade_with_live_account(symbol, side, quantity, price):
+    """Ask the risk manager about a trade, using the paper account as it is NOW.
+
+    This is the one place where the account value, the shares held, the
+    waiting orders and today's order count are gathered for a risk check. The
+    monitor, the approval step and submit_paper_order() all use it, so they
+    can never disagree about the rules.
+
+    Returns the risk manager's answer, {"allowed": ..., "reason": ...}, or
+    None if the paper account could not be read (the reason has been printed).
+    """
+    account = get_account_info()
+    if account is None:
+        return None
+    if account["portfolio_value"] is None:
+        print("\nThe paper account did not report its value, so the risk limits cannot be worked out.")
+        log_error("The paper account did not report its value", location="broker.check_trade_with_live_account")
+        return None
+    shares = get_shares_for_risk_check(side)
+    if shares is None:
+        return None
+    orders_today = count_orders_today()
+    if orders_today is None:
+        return None
+
+    return is_trade_allowed(
+        {"symbol": symbol, "side": side, "price": price, "quantity": quantity},
+        account_value=account["portfolio_value"],
+        current_positions=shares,
+        trades_today=orders_today,
+        max_daily_trades=config.MAX_DAILY_TRADES,
+        max_position_percent=config.MAX_POSITION_PERCENT,
+    )
+
+
+def _approved_pending_trade_matches(symbol, qty, side):
+    """True only if the pending trade is APPROVED and is exactly this order."""
+    try:
+        pending = load_pending_trade()
+    except ValueError:
+        return False
+    return (
+        pending is not None
+        and pending["status"] == "APPROVED"
+        and str(pending["symbol"]).strip().upper() == symbol
+        and pending["side"] == side
+        and pending["quantity"] == qty
+    )
+
+
+def submit_paper_order(symbol, qty, side, price):
     """Send one small market order to the PAPER trading account.
 
     SAFETY: this is paper trading only. The order uses simulated money. It is
@@ -212,9 +350,17 @@ def submit_paper_order(symbol, qty, side):
     symbol: the stock to trade, for example "SPY"
     qty:    how many shares, more than 0 and at most MAX_TEST_ORDER_QTY
     side:   "BUY" or "SELL"
+    price:  the latest price of one share, used for the risk check. A market
+            order fills at whatever the price is when it runs.
 
-    Always send the trade through risk_manager.is_trade_allowed() BEFORE
-    calling this function. See test_paper_order.py for an example.
+    Before anything is sent, this function itself makes sure that:
+    1. the pending trade in pending/pending_trade.json is APPROVED and is
+       exactly this order. Only approve_trade.py sets that status, after you
+       approve.
+    2. the risk manager allows the trade, checked against the paper account
+       as it is right now.
+    Because both checks are in here, no other file can send an order without
+    them.
 
     Returns the order response from Alpaca, or None if the order was not
     sent (the reason has been printed).
@@ -241,18 +387,41 @@ def submit_paper_order(symbol, qty, side):
         )
         return None
 
-    # --- Step 2: connect (paper trading only) ---
+    # --- Step 2: only an order you approved may be sent ---
+    if not config.REQUIRE_APPROVAL or not _approved_pending_trade_matches(symbol, qty, side):
+        print(
+            "\nOrder not sent: there is no approved pending trade for "
+            f"{side} {qty} {symbol}.\nA paper order is only sent after you approve it "
+            "with approve_trade.py."
+        )
+        log_error(
+            f"Refused an order with no approved pending trade: {side} {qty} {symbol}",
+            location="broker.submit_paper_order",
+        )
+        return None
+
+    # --- Step 3: the risk manager has the final say, with fresh facts ---
+    check = check_trade_with_live_account(symbol, side, qty, price)
+    if check is None:
+        print("Order not sent: the paper account could not be read for the risk check.")
+        return None
+    if not check["allowed"]:
+        print(f"\nOrder not sent: the risk manager blocked it.\nReason: {check['reason']}")
+        log_blocked_trade(symbol, side, qty, price, check["reason"])
+        return None
+
+    # --- Step 4: connect (paper trading only) ---
     client = get_trading_client()
     if client is None:
         return None
 
-    # --- Step 3: say clearly what is about to happen ---
+    # --- Step 5: say clearly what is about to happen ---
     print(
         f"\nSubmitting a PAPER order (simulated money, not real): "
         f"{side} {qty} share(s) of {symbol} at the market price."
     )
 
-    # --- Step 4: build and send the order ---
+    # --- Step 6: build and send the order ---
     # A market order trades at the next available price. "DAY" means it is
     # cancelled at the end of the trading day if it has not been filled.
     # client_order_id is our own unique label for this one order. If the same

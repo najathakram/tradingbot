@@ -1,20 +1,20 @@
 # Install with:  pip install -r requirements.txt
+#
+# These exact versions are the ones the project was tested with, so everyone
+# gets the same behaviour. They need Python 3.11 or newer.
 
 # --- Data handling ---
-pandas
-numpy
+# (pandas installs numpy, the number library it is built on, by itself.)
+pandas==3.1.1
 
 # --- Historical stock data ---
-yfinance
-
-# --- Charts for backtest results and reports ---
-matplotlib
+yfinance==1.8.0
 
 # --- Loads settings and keys from the .env file ---
-python-dotenv
-
-# --- Testing ---
-pytest
+python-dotenv==1.2.4
 
 # --- Paper trading with Alpaca (simulated money only) ---
-alpaca-py
+alpaca-py==0.45.0
+
+# --- Testing ---
+pytest==9.2.0
