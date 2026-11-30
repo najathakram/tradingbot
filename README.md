@@ -63,19 +63,42 @@ Beginner trading bot project is ready.
 python -m src.data_loader
 ```
 
-This downloads the last year of daily prices for SPY and saves them to
-`data/raw/SPY.csv`. Expected output (your dates and prices will differ):
+This downloads the last year of daily prices for SPY, saves them to
+`data/raw/SPY.csv`, and prints a preview of the data. Expected output (your
+dates and prices will differ):
 
 ```
-2026-11-30 08:16:35 INFO Saved 250 days of SPY prices to .../data/raw/SPY.csv
+2026-11-30 08:26:58 INFO Saved 250 days of SPY prices to .../data/raw/SPY.csv
 
-Downloaded 250 trading days of SPY data.
+========== Market data preview ==========
 
-First 5 days:
+1. First 5 rows (the oldest days):
                   Open        High         Low       Close    Volume
 Date
 2025-12-01  671.564717  675.700094  671.495457  673.009155  61201200
 ...
+
+2. Last 5 rows (the newest days):
+...
+
+3. Column names:
+   Open, High, Low, Close, Volume
+
+4. Number of rows: 250
+   Each row is one trading day. A full year has about 252 of them.
+
+5. Missing values:
+   None found. Every cell has a value.
+
+6. Required columns:
+   Open    found
+   High    found
+   Low     found
+   Close   found
+   Volume  found
+   All 5 required columns are present.
+
+========== End of preview ==========
 ```
 
 ### 4. Run the tests
@@ -124,7 +147,7 @@ tradingbot/
 | --- | --- | --- |
 | `main.py` | The starting point. Later it will run all the steps in order. | Prints the ready message |
 | `config.py` | All settings in one place, read from your `.env` file. Refuses any trading mode other than `paper`. | Built |
-| `data_loader.py` | Downloads daily prices from Yahoo Finance and saves them as CSV files. | Built |
+| `data_loader.py` | Downloads daily prices from Yahoo Finance, saves them as CSV files, and previews them. | Built |
 | `strategy.py` | The moving average crossover: decides when to buy and sell. | Placeholder |
 | `backtester.py` | Replays the strategy on past prices with pretend money. | Placeholder |
 | `risk_manager.py` | Rules that limit losses: position size, stop-loss, daily loss limit. | Placeholder |
@@ -161,16 +184,21 @@ which only exists so git keeps the otherwise empty folder.
 
 ## Downloading data in your own code
 
-`data_loader.py` has one function:
+`data_loader.py` has two functions:
 
 ```python
-from src.data_loader import download_market_data
+from src.data_loader import download_market_data, preview_market_data
 
 prices = download_market_data("AAPL", "2023-01-01", "2023-12-31")
-print(prices.head())
+preview_market_data(prices)
 ```
 
-It returns a pandas DataFrame with one row per trading day and the columns
+`preview_market_data` prints a quick health check: the first and last 5 rows,
+the column names, the number of rows, any missing values, and whether the
+`Open`, `High`, `Low`, `Close` and `Volume` columns are all there. It only
+prints. It does not change the data.
+
+`download_market_data` returns a pandas DataFrame with one row per trading day and the columns
 `Open`, `High`, `Low`, `Close` and `Volume`. It also saves a copy to
 `data/raw/AAPL.csv`:
 

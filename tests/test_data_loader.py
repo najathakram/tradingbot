@@ -169,3 +169,57 @@ def test_rejects_things_that_are_not_tickers(fake_yahoo, ticker):
     with pytest.raises(ValueError, match="does not look like a ticker symbol"):
         data_loader.download_market_data(ticker, "2024-01-02", "2024-01-04")
     assert fake_yahoo["calls"] == []
+
+
+def test_preview_of_healthy_data(fake_yahoo, capsys):
+    fake_yahoo["frames"]["SPY"] = make_yahoo_frame()
+    prices = data_loader.download_market_data("SPY", "2024-01-02", "2024-01-04")
+    before = prices.copy()
+
+    result = data_loader.preview_market_data(prices)
+
+    output = capsys.readouterr().out
+    assert "1. First 5 rows" in output
+    assert "2. Last 5 rows" in output
+    assert "   Open, High, Low, Close, Volume\n" in output
+    assert "4. Number of rows: 3\n" in output
+    assert "None found. Every cell has a value." in output
+    for column in ["Open", "High", "Low", "Close", "Volume"]:
+        assert f"   {column:<7} found\n" in output
+    assert "All 5 required columns are present." in output
+    assert "MISSING" not in output
+    assert result is None
+    pd.testing.assert_frame_equal(prices, before)  # the preview changes nothing
+
+
+def test_preview_points_out_missing_values_and_columns(capsys):
+    broken = pd.DataFrame(
+        {
+            "Open": [1.0, None, 3.0],
+            "High": [2.0, 3.0, 4.0],
+            "Close": [None, None, 3.5],
+            "Extra": [1, 2, 3],
+        },
+        index=pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"]),
+    )
+
+    data_loader.preview_market_data(broken)
+
+    output = capsys.readouterr().out
+    assert "   Open, High, Close, Extra\n" in output
+    assert "Found 3 missing value(s):" in output
+    assert "     Open: 1\n" in output
+    assert "     Close: 2\n" in output
+    assert "     High:" not in output
+    assert "   Open    found\n" in output
+    assert "   Low     MISSING\n" in output
+    assert "   Volume  MISSING\n" in output
+    assert "Problem: these columns are missing: Low, Volume" in output
+
+
+def test_preview_of_an_empty_table_does_not_crash(capsys):
+    data_loader.preview_market_data(pd.DataFrame())
+
+    output = capsys.readouterr().out
+    assert "4. Number of rows: 0\n" in output
+    assert "Problem: these columns are missing: Open, High, Low, Close, Volume" in output

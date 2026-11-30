@@ -2,8 +2,9 @@
 
 Use it from other files like this:
 
-    from src.data_loader import download_market_data
+    from src.data_loader import download_market_data, preview_market_data
     prices = download_market_data("SPY", "2024-01-01", "2024-12-31")
+    preview_market_data(prices)
 
 To try it on its own, run this from the project root folder:
 
@@ -149,22 +150,83 @@ def download_market_data(ticker, start_date, end_date):
     return data
 
 
+def preview_market_data(data):
+    """Print a quick health check of a price table.
+
+    data: a DataFrame such as the one download_market_data() returns
+
+    Looking at data before using it is a good habit. This shows what the table
+    looks like and points out two common problems: missing values and missing
+    columns. It only prints, it does not change the data.
+    """
+    print("\n========== Market data preview ==========")
+
+    # --- 1. The first 5 rows ---
+    # head() returns the top of the table: the oldest days.
+    print("\n1. First 5 rows (the oldest days):")
+    print(data.head())
+
+    # --- 2. The last 5 rows ---
+    # tail() returns the bottom of the table: the newest days.
+    print("\n2. Last 5 rows (the newest days):")
+    print(data.tail())
+
+    # --- 3. The column names ---
+    print("\n3. Column names:")
+    print("   " + ", ".join(str(column) for column in data.columns))
+
+    # --- 4. The number of rows ---
+    # len() counts the rows. Each row is one day the stock market was open.
+    print(f"\n4. Number of rows: {len(data)}")
+    print("   Each row is one trading day. A full year has about 252 of them.")
+
+    # --- 5. Missing values ---
+    # isna() marks every empty cell, and sum() counts them for each column.
+    missing_per_column = data.isna().sum()
+    total_missing = int(missing_per_column.sum())
+    print("\n5. Missing values:")
+    if total_missing == 0:
+        print("   None found. Every cell has a value.")
+    else:
+        print(f"   Found {total_missing} missing value(s):")
+        for column, count in missing_per_column.items():
+            if count > 0:
+                print(f"     {column}: {count}")
+        print("   Missing values can give wrong results later, so look into")
+        print("   these rows before using the data.")
+
+    # --- 6. The columns the bot needs ---
+    print("\n6. Required columns:")
+    missing_columns = []
+    for column in PRICE_COLUMNS:
+        if column in data.columns:
+            print(f"   {column:<7} found")
+        else:
+            print(f"   {column:<7} MISSING")
+            missing_columns.append(column)
+    if missing_columns:
+        print(f"   Problem: these columns are missing: {', '.join(missing_columns)}")
+    else:
+        print(f"   All {len(PRICE_COLUMNS)} required columns are present.")
+
+    print("\n========== End of preview ==========")
+
+
 # --- Simple test ---
 # This part only runs when you start this file directly with:
 #     python -m src.data_loader
-# It does not run when another file imports download_market_data.
+# It does not run when another file imports from this file.
 if __name__ == "__main__":
     today = date.today()
     one_year_ago = today - timedelta(days=365)
 
     try:
+        # Steps 1 and 2: download the last year of SPY prices. The same call
+        # also saves the CSV copy, as data/raw/SPY.csv.
         spy_prices = download_market_data("SPY", one_year_ago, today)
     except (ValueError, RuntimeError) as error:
         # Show the friendly message instead of a long technical error.
         print(f"\nSomething went wrong:\n{error}")
     else:
-        print(f"\nDownloaded {len(spy_prices)} trading days of SPY data.")
-        print("\nFirst 5 days:")
-        print(spy_prices.head())
-        print("\nLast 5 days:")
-        print(spy_prices.tail())
+        # Step 3: preview the data that was downloaded.
+        preview_market_data(spy_prices)
