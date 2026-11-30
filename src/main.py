@@ -27,7 +27,7 @@ def main():
     Later, this function will run the steps in order:
       1. Download prices           (data_loader.py - built)
       2. Add signals               (strategy.py - built)
-      3. Backtest the strategy     (backtester.py - placeholder)
+      3. Backtest the strategy     (backtester.py - built)
       4. Apply the risk rules      (risk_manager.py - placeholder)
       5. Log the trades            (logger.py - partly built)
       6. Write the daily summary   (daily_summary.py - placeholder)

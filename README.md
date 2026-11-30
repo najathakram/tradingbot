@@ -4,10 +4,10 @@ A beginner-friendly Python trading bot that tests a moving average crossover
 strategy on historical stock data, and can later be connected to a paper
 trading account.
 
-> **Status: first version.** The app starts, can download historical prices,
-> and can label days BUY, SELL or HOLD with the moving average crossover
-> strategy. The backtester, risk rules and daily summary are placeholders that
-> still need to be built.
+> **Status: first version.** The app can download historical prices, label
+> days BUY, SELL or HOLD with the moving average crossover strategy, and
+> backtest those signals with simulated cash. The risk rules and daily summary
+> are placeholders that still need to be built.
 
 > **Disclaimer:** this project is for education only. It is not financial
 > advice. It does not trade real money, and it has no broker connection.
@@ -141,7 +141,37 @@ These are signals on past prices, for learning. They are not advice.
 The script keeps using the saved `data/raw/SPY.csv`. To get newer prices, run
 step 3 again first.
 
-### 5. Run the tests
+### 5. Backtest the strategy
+
+```bash
+python -m src.backtester
+```
+
+This replays the strategy's signals on the SPY prices with $10,000 of
+simulated cash. Expected output (yours will differ):
+
+```
+========== Backtest summary ==========
+Period tested:          2025-12-01 to 2026-11-27
+Starting cash:          $10,000.00
+Ending portfolio value: $10,393.69
+Total return:           +3.94%
+Number of trades:       2
+BUY trades:             1
+SELL trades:            1
+Buy and hold return:    +7.74%
+
+Report saved to:        .../reports/backtest_report.md
+Trade history saved to: .../logs/backtest_trades.csv
+```
+
+It writes two files, replacing the ones from the previous run:
+
+- `reports/backtest_report.md` - a report to read, with the summary, every
+  trade, and the reasons real results would differ.
+- `logs/backtest_trades.csv` - the trade history, one row per trade.
+
+### 6. Run the tests
 
 ```bash
 python -m pytest
@@ -175,6 +205,7 @@ tradingbot/
 ├── tests/
 │   ├── conftest.py
 │   ├── test_app.py
+│   ├── test_backtester.py
 │   ├── test_data_loader.py
 │   ├── test_strategy.py
 │   └── test_strategy_output_script.py
@@ -194,7 +225,7 @@ tradingbot/
 | `data_loader.py` | Downloads daily prices from Yahoo Finance, saves them as CSV files, and previews them. | Built |
 | `strategy.py` | The moving average crossover: labels each day BUY, SELL or HOLD. | Built |
 | `test_strategy_output.py` | A script you run to see the strategy's signals on SPY prices. | Built |
-| `backtester.py` | Replays the strategy on past prices with pretend money. | Placeholder |
+| `backtester.py` | Replays the strategy on past prices with simulated cash, and writes a report and a trade history. | Built |
 | `risk_manager.py` | Rules that limit losses: position size, stop-loss, daily loss limit. | Placeholder |
 | `logger.py` | Writes messages to the screen and to `logs/trading_bot.log`. | Messages built, trade log is a placeholder |
 | `daily_summary.py` | Writes a short report of each day's activity. | Placeholder |
@@ -300,6 +331,50 @@ Good to know:
 - The bottom of `src/strategy.py` explains the strategy in plain English, with
   a small worked example.
 
+## The backtester in your own code
+
+`backtester.py` has one main function:
+
+```python
+from src.data_loader import download_market_data
+from src.strategy import generate_signals
+from src.backtester import run_backtest, print_backtest_summary
+
+prices = download_market_data("AAPL", "2020-01-01", "2023-12-31")
+results = run_backtest(generate_signals(prices), starting_cash=10000)
+print_backtest_summary(results)
+```
+
+`run_backtest` returns a dictionary. The most useful entries:
+
+| Entry | What it holds |
+| --- | --- |
+| `starting_cash` | The simulated cash the account started with. |
+| `ending_value` | The cash plus the value of any shares on the last day. |
+| `total_return_pct` | The gain or loss as a percentage of the starting cash. |
+| `number_of_trades`, `buy_trades`, `sell_trades` | How many trades were made. |
+| `buy_and_hold_return_pct` | The return from buying on the first day and never selling, for comparison. |
+| `trades` | A table of every trade. |
+| `portfolio` | The price table with `cash`, `shares` and `portfolio_value` added for every day. |
+
+The rules of the simulation:
+
+- It starts with simulated cash and zero shares.
+- BUY spends the cash on as many whole shares as it can pay for. Leftover
+  cash stays in the account.
+- SELL sells every share.
+- A signal that cannot be acted on is skipped: a SELL with no shares, or a BUY
+  when shares are already held or one share costs more than the cash.
+- Shares still held on the last day are valued at the last closing price.
+
+It is deliberately simple, so treat the results as a learning exercise:
+
+- Trades happen at the closing price of the signal day. In reality the signal
+  is only known after the market closes, so the trade would happen the next
+  day at a different price.
+- There are no fees, taxes or price slippage.
+- No risk rules such as a stop-loss are applied yet.
+
 ## Keeping your keys safe
 
 No keys are needed yet. When a paper trading account is added later:
@@ -314,7 +389,7 @@ No keys are needed yet. When a paper trading account is added later:
 
 1. Download historical data into `data/raw/` - **done**
 2. Add moving averages and buy/sell signals (`strategy.py`) - **done**
-3. Build the backtester (`backtester.py`)
+3. Build the backtester (`backtester.py`) - **done**
 4. Add risk management rules (`risk_manager.py`)
 5. Add trade logging (`logger.py`)
 6. Generate daily summaries in `reports/` (`daily_summary.py`)

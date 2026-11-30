@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from src import backtester, config, daily_summary, logger, main, risk_manager
+from src import config, daily_summary, logger, main, risk_manager
 
 
 def test_main_prints_the_ready_message(capsys):
@@ -48,7 +48,6 @@ def test_get_logger_writes_to_a_log_file_and_sets_up_only_once(monkeypatch, tmp_
 @pytest.mark.parametrize(
     "placeholder, arguments",
     [
-        (backtester.run_backtest, (None, 10000)),
         (risk_manager.calculate_position_size, (10000, 100, 0.10)),
         (risk_manager.stop_loss_triggered, (100, 90, 0.05)),
         (risk_manager.daily_loss_limit_reached, (10000, 9700, 0.02)),

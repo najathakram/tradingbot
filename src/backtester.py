@@ -1,20 +1,381 @@
-"""The backtester.
+"""A simple backtester.
 
 Backtesting means replaying a strategy on past prices to see how it would have
-done. It uses pretend money and old data only. A good backtest result does not
-mean the strategy will work in the future.
+done. This one uses simulated cash and old prices only. It never places real
+trades and it cannot use real money.
 
-The function below is a placeholder. It describes what will be built next.
+Use it from other files like this:
+
+    from src.strategy import generate_signals
+    from src.backtester import run_backtest
+
+    results = run_backtest(generate_signals(prices), starting_cash=10000)
+
+To try it on SPY prices, run this from the project root folder:
+
+    python -m src.backtester
+
+A good backtest result does not mean a strategy will work in the future.
 """
 
+from datetime import datetime
 
-def run_backtest(prices_with_signals, starting_cash):
-    """PLACEHOLDER: replay the strategy's signals day by day.
+import pandas as pd
 
-    prices_with_signals: the table from strategy.generate_signals()
-    starting_cash:       pretend money to start with, for example 10000
+from src import config
+from src.logger import get_logger
 
-    Later, this will return the results: the list of pretend trades, the final
-    account value, and how that compares with simply buying and holding.
+log = get_logger()
+
+# The columns saved in the trade history file, in this order.
+TRADE_COLUMNS = ["date", "action", "shares", "price", "value", "cash_after", "profit"]
+
+
+def run_backtest(data, starting_cash=10000):
+    """Replay the strategy's signals day by day with simulated money.
+
+    data:          the table from strategy.generate_signals(). It must have a
+                   Close column and a signal column, oldest day first.
+    starting_cash: how much simulated cash to start with
+
+    Rules of the simulation:
+    - BUY:  spend the available cash on as many whole shares as it can buy.
+    - SELL: sell every share that is held.
+    - HOLD: do nothing.
+    - Every trade happens at that day's closing price, with no fees.
+
+    Saves a report to reports/backtest_report.md and the trade history to
+    logs/backtest_trades.csv, and returns a dictionary with the results.
+    Raises ValueError if the data or the starting cash cannot be used.
     """
-    raise NotImplementedError("run_backtest() has not been built yet.")
+    # --- Step 1: check the inputs ---
+    for column in ["Close", "signal"]:
+        if column not in data.columns:
+            raise ValueError(
+                f"The data has no '{column}' column, so the backtest cannot run.\n"
+                f"The columns it does have are: {list(data.columns)}\n"
+                "Run generate_signals() from strategy.py first and pass in its result."
+            )
+    if len(data) == 0:
+        raise ValueError("The data has no rows, so there is nothing to backtest.")
+    if data["Close"].isna().any():
+        raise ValueError(
+            "The Close column has missing values, so the portfolio cannot be "
+            "valued on those days. Check the data with preview_market_data()."
+        )
+    if starting_cash <= 0:
+        raise ValueError("starting_cash must be more than 0, for example 10000.")
+
+    # --- Step 2: set up the simulated account ---
+    cash = float(starting_cash)  # simulated money that is not invested
+    shares = 0  # how many shares are held: none at the start
+    buy_price = 0.0  # the price paid for the shares that are held
+    trades = []  # one entry for every simulated trade
+    skipped_signals = 0  # signals that could not be acted on
+    cash_by_day = []  # the cash at the end of each day
+    shares_by_day = []  # the shares held at the end of each day
+    value_by_day = []  # the total portfolio value at the end of each day
+
+    # --- Step 3: go through the days one at a time, oldest first ---
+    for day, row in data.iterrows():
+        price = float(row["Close"])
+        signal = row["signal"]
+
+        if signal == "BUY":
+            # "//" divides and rounds down, giving the number of whole shares
+            # the cash can pay for. $1,050 at $100 a share buys 10 shares.
+            shares_to_buy = int(cash // price)
+
+            if shares == 0 and shares_to_buy > 0:
+                cost = shares_to_buy * price
+                cash = cash - cost  # any cash left over stays in the account
+                shares = shares_to_buy
+                buy_price = price
+                trades.append(
+                    {
+                        "date": _format_day(day),
+                        "action": "BUY",
+                        "shares": shares_to_buy,
+                        "price": price,
+                        "value": cost,
+                        "cash_after": cash,
+                        "profit": None,  # only known once the shares are sold
+                    }
+                )
+            else:
+                # Already holding shares, or not enough cash for one share.
+                skipped_signals += 1
+
+        elif signal == "SELL":
+            if shares > 0:
+                proceeds = shares * price
+                cash = cash + proceeds
+                trades.append(
+                    {
+                        "date": _format_day(day),
+                        "action": "SELL",
+                        "shares": shares,
+                        "price": price,
+                        "value": proceeds,
+                        "cash_after": cash,
+                        # What this round trip made or lost: the sell price
+                        # minus the buy price, for every share.
+                        "profit": (price - buy_price) * shares,
+                    }
+                )
+                shares = 0  # everything was sold
+            else:
+                # There is nothing to sell. This happens when the first
+                # signal in the data is a SELL.
+                skipped_signals += 1
+
+        # Any other signal (HOLD) means do nothing.
+
+        # At the end of every day, write down what the account holds. The
+        # portfolio value is the cash plus what the shares are worth today.
+        cash_by_day.append(cash)
+        shares_by_day.append(shares)
+        value_by_day.append(cash + shares * price)
+
+    # --- Step 4: add the daily account values to a copy of the table ---
+    portfolio = data.copy()
+    portfolio["cash"] = cash_by_day
+    portfolio["shares"] = shares_by_day
+    portfolio["portfolio_value"] = value_by_day
+
+    # --- Step 5: calculate the results ---
+    trades_table = pd.DataFrame(trades, columns=TRADE_COLUMNS)
+    ending_value = value_by_day[-1]
+    # (end - start) / start, times 100 to turn it into a percentage.
+    total_return_pct = (ending_value - starting_cash) / starting_cash * 100
+
+    # For comparison: what if the cash had simply bought shares on the first
+    # day and held them until the last day? This is called "buy and hold".
+    first_price = float(data["Close"].iloc[0])
+    last_price = float(data["Close"].iloc[-1])
+    hold_shares = int(starting_cash // first_price)
+    hold_value = (starting_cash - hold_shares * first_price) + hold_shares * last_price
+    buy_and_hold_return_pct = (hold_value - starting_cash) / starting_cash * 100
+
+    results = {
+        "starting_cash": float(starting_cash),
+        "ending_value": ending_value,
+        "total_return_pct": total_return_pct,
+        "number_of_trades": len(trades),
+        "buy_trades": sum(1 for trade in trades if trade["action"] == "BUY"),
+        "sell_trades": sum(1 for trade in trades if trade["action"] == "SELL"),
+        "skipped_signals": skipped_signals,
+        "shares_at_end": shares,
+        "cash_at_end": cash,
+        "buy_and_hold_value": hold_value,
+        "buy_and_hold_return_pct": buy_and_hold_return_pct,
+        "first_day": _format_day(data.index[0]),
+        "last_day": _format_day(data.index[-1]),
+        "number_of_days": len(data),
+        "trades": trades_table,  # a table of every trade
+        "portfolio": portfolio,  # the data plus cash, shares, portfolio_value
+    }
+
+    # --- Step 6: save the trade history and the report ---
+    results["trades_path"] = save_trade_history(trades_table)
+    results["report_path"] = save_report(results)
+
+    return results
+
+
+def save_trade_history(trades_table):
+    """Save the trades to logs/backtest_trades.csv and return the file's path.
+
+    Each run replaces the file from the run before.
+    """
+    config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.LOGS_DIR / "backtest_trades.csv"
+    # index=False leaves out the row numbers. float_format writes money with
+    # 2 decimal places, such as 123.45.
+    trades_table.to_csv(path, index=False, float_format="%.2f")
+    log.info("Saved %d backtest trades to %s", len(trades_table), path)
+    return path
+
+
+def save_report(results):
+    """Write reports/backtest_report.md and return the file's path.
+
+    Each run replaces the report from the run before.
+    """
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.REPORTS_DIR / "backtest_report.md"
+    path.write_text(build_report(results), encoding="utf-8")
+    log.info("Saved the backtest report to %s", path)
+    return path
+
+
+def build_report(results):
+    """Turn the results into the text of a markdown report."""
+    gain = results["ending_value"] - results["starting_cash"]
+    difference = results["total_return_pct"] - results["buy_and_hold_return_pct"]
+
+    # Build the report as a list of lines, then join them at the end.
+    lines = [
+        "# Backtest Report",
+        "",
+        "> **Educational simulation only.** No real money was used and no real",
+        "> trades were placed. This is not financial advice. Results on past",
+        "> prices do not predict future results.",
+        "",
+        f"Generated on {datetime.now():%Y-%m-%d at %H:%M}.",
+        "",
+        "## Summary",
+        "",
+        "| Measure | Result |",
+        "| --- | --- |",
+        f"| Period tested | {results['first_day']} to {results['last_day']} "
+        f"({results['number_of_days']} trading days) |",
+        f"| Starting cash | {_money(results['starting_cash'])} |",
+        f"| Ending portfolio value | {_money(results['ending_value'])} |",
+        f"| Total return | {_percent(results['total_return_pct'])} |",
+        f"| Number of trades | {results['number_of_trades']} |",
+        f"| BUY trades | {results['buy_trades']} |",
+        f"| SELL trades | {results['sell_trades']} |",
+        "",
+        "## What this means",
+        "",
+        f"- The simulated account started with {_money(results['starting_cash'])} and "
+        f"ended at {_money(results['ending_value'])}. That is a "
+        f"{'gain' if gain >= 0 else 'loss'} of {_money(abs(gain))} "
+        f"({_percent(results['total_return_pct'])}).",
+    ]
+
+    # Describe what the account holds on the last day.
+    if results["shares_at_end"] > 0:
+        lines.append(
+            f"- On the last day the account still held {results['shares_at_end']} shares "
+            f"and {_money(results['cash_at_end'])} in cash. The shares are counted at "
+            "the last closing price. They were not sold."
+        )
+    else:
+        lines.append("- On the last day the account held no shares. Everything was in cash.")
+
+    # Compare with simply buying on the first day and never selling.
+    if difference > 0:
+        comparison = f"The strategy did better by {abs(difference):.2f} percentage points."
+    elif difference < 0:
+        comparison = f"The strategy did worse by {abs(difference):.2f} percentage points."
+    else:
+        comparison = "The two did equally well."
+    lines.append(
+        "- **Buy and hold comparison:** buying on the first day and holding until "
+        f"the last would have ended at {_money(results['buy_and_hold_value'])} "
+        f"({_percent(results['buy_and_hold_return_pct'])}). {comparison}"
+    )
+
+    if results["skipped_signals"] > 0:
+        skipped = results["skipped_signals"]
+        lines.append(
+            f"- {skipped} {'signal was' if skipped == 1 else 'signals were'} skipped. A SELL is skipped "
+            "when there are no shares to sell, and a BUY is skipped when shares are "
+            "already held or the cash cannot pay for one share."
+        )
+
+    # List every trade in a table.
+    lines += ["", "## Trades", ""]
+    if results["number_of_trades"] == 0:
+        lines.append("No trades were made, so the account stayed in cash the whole time.")
+    else:
+        lines += [
+            "| # | Date | Action | Shares | Price | Value | Cash after | Profit or loss |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for number, trade in enumerate(results["trades"].to_dict("records"), start=1):
+            # Only a SELL has a profit or loss. For a BUY the cell is empty.
+            profit = "" if pd.isna(trade["profit"]) else _money(trade["profit"], show_sign=True)
+            lines.append(
+                f"| {number} | {trade['date']} | {trade['action']} | {trade['shares']} "
+                f"| {_money(trade['price'])} | {_money(trade['value'])} "
+                f"| {_money(trade['cash_after'])} | {profit} |"
+            )
+
+    lines += [
+        "",
+        "## How the simulation works",
+        "",
+        "- It starts with simulated cash and zero shares.",
+        "- On a BUY signal it buys as many whole shares as the cash can pay for.",
+        "  Leftover cash stays in the account.",
+        "- On a SELL signal it sells every share it holds.",
+        "- Each day's portfolio value is the cash plus the shares at that day's",
+        "  closing price.",
+        "",
+        "## Why real results would differ",
+        "",
+        "This is a simple backtester. It leaves out things that matter in real trading:",
+        "",
+        "- **Trades happen at the closing price of the signal day.** In reality the",
+        "  signal is only known after the market closes, so the trade would happen",
+        "  the next day at a different price.",
+        "- **No fees, taxes or price slippage** are included.",
+        "- **No risk rules** such as a stop-loss are applied yet.",
+        "- **One stock and one period.** A strategy that looks good here can look",
+        "  very different on another stock or in another year.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def print_backtest_summary(results):
+    """Print the main results on the screen."""
+    print("\n========== Backtest summary ==========")
+    print(f"Period tested:          {results['first_day']} to {results['last_day']}")
+    print(f"Starting cash:          {_money(results['starting_cash'])}")
+    print(f"Ending portfolio value: {_money(results['ending_value'])}")
+    print(f"Total return:           {_percent(results['total_return_pct'])}")
+    print(f"Number of trades:       {results['number_of_trades']}")
+    print(f"BUY trades:             {results['buy_trades']}")
+    print(f"SELL trades:            {results['sell_trades']}")
+    print(f"Buy and hold return:    {_percent(results['buy_and_hold_return_pct'])}")
+    print(f"\nReport saved to:        {results['report_path']}")
+    print(f"Trade history saved to: {results['trades_path']}")
+    print("\nThis is a simulation on past prices, for learning. It is not advice.")
+
+
+# --- Small helper functions for formatting ---
+
+
+def _format_day(day):
+    """Turn a row label into text such as "2024-01-31"."""
+    # Dates know how to format themselves. Anything else is shown as it is.
+    return day.strftime("%Y-%m-%d") if hasattr(day, "strftime") else str(day)
+
+
+def _money(amount, show_sign=False):
+    """Format a number as money: 1234.5 becomes "$1,234.50"."""
+    if show_sign:
+        sign = "-" if amount < 0 else "+"
+        return f"{sign}${abs(amount):,.2f}"
+    return f"-${abs(amount):,.2f}" if amount < 0 else f"${amount:,.2f}"
+
+
+def _percent(number):
+    """Format a number as a percentage with a sign: 5.234 becomes "+5.23%"."""
+    return f"{number:+.2f}%"
+
+
+# --- Simple test ---
+# This part only runs when you start this file directly with:
+#     python -m src.backtester
+if __name__ == "__main__":
+    # These imports are only needed for this test run.
+    from src.strategy import generate_signals
+    from src.test_strategy_output import load_spy_data
+
+    try:
+        # 1. Get SPY prices: from data/raw/SPY.csv, or downloaded if missing.
+        spy_prices = load_spy_data()
+        # 2. Add the moving averages and the BUY / SELL / HOLD signals.
+        spy_signals = generate_signals(spy_prices, config.SHORT_WINDOW, config.LONG_WINDOW)
+        # 3. Replay those signals with simulated cash.
+        backtest_results = run_backtest(spy_signals, config.STARTING_CASH)
+    except (ValueError, RuntimeError) as error:
+        # Show the friendly message instead of a long technical error.
+        print(f"\nSomething went wrong:\n{error}")
+    else:
+        print_backtest_summary(backtest_results)
