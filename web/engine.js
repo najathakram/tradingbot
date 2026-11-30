@@ -395,14 +395,15 @@
     timing: "close", // "close": trade at the signal day's close. "nextOpen": next day's open
     fee: 0, // fixed fee per trade, in dollars
     slippagePct: 0, // buys fill this much higher, sells this much lower
-    sizePct: 100, // share of the available cash used for each BUY
+    sizePct: 10, // largest position, as a share of the account (the bot's risk limit)
     fractional: false, // false: whole shares only
     stopLossPct: 0, // sell if the close is this far below the buy price (0 = off)
     trailingStopPct: 0, // sell if the close is this far below its high since buying (0 = off)
   };
 
   // Replay the signals day by day with simulated money.
-  //   BUY:  spend the cash on shares (whole shares unless fractional is on)
+  //   BUY:  buy shares worth up to sizePct of the account (whole shares
+  //         unless fractional is on)
   //   SELL: sell every share
   // With the default rules this is the same simulation as run_backtest() in
   // src/backtester.py.

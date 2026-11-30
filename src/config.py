@@ -47,6 +47,7 @@ STARTING_CASH = float(os.getenv("STARTING_CASH", "10000"))  # pretend money to s
 MAX_POSITION_PCT = float(os.getenv("MAX_POSITION_PCT", "0.10"))  # max 10% of cash in one stock
 STOP_LOSS_PCT = float(os.getenv("STOP_LOSS_PCT", "0.05"))  # sell if a position falls 5%
 MAX_DAILY_LOSS_PCT = float(os.getenv("MAX_DAILY_LOSS_PCT", "0.02"))  # stop for the day after a 2% loss
+MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "3"))  # most trades allowed in one day
 
 # --- Logging ---
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper()

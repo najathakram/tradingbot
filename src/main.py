@@ -9,7 +9,8 @@ not trade real money.
 """
 
 # Importing every part of the bot here checks that each file loads without
-# errors. Most of them only contain placeholders for now.
+# errors. The broker is left out on purpose: it is only needed for paper
+# trading.
 from src import (  # noqa: F401  (these are not used yet, on purpose)
     backtester,
     config,
@@ -24,13 +25,14 @@ from src import (  # noqa: F401  (these are not used yet, on purpose)
 def main():
     """Run the bot.
 
-    Later, this function will run the steps in order:
-      1. Download prices           (data_loader.py - built)
-      2. Add signals               (strategy.py - built)
-      3. Backtest the strategy     (backtester.py - built)
-      4. Apply the risk rules      (risk_manager.py - placeholder)
-      5. Log the trades            (logger.py - partly built)
-      6. Write the daily summary   (daily_summary.py - placeholder)
+    Each part of the bot is built and can be run on its own (see the
+    README). This function does not connect them yet. Later it will run one
+    day's steps in order:
+      1. Download prices            (data_loader.py)
+      2. Work out today's signal    (strategy.py) and log it (logger.py)
+      3. Ask the risk manager       (risk_manager.py)
+      4. Send a paper order if allowed (broker.py)
+      5. Write the daily summary    (daily_summary.py)
     """
     print("Beginner trading bot project is ready.")
 

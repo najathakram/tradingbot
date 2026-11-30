@@ -16,5 +16,5 @@ python-dotenv
 # --- Testing ---
 pytest
 
-# --- Paper trading (uncomment when you reach that step) ---
-# alpaca-py
+# --- Paper trading with Alpaca (simulated money only) ---
+alpaca-py

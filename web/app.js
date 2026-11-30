@@ -8,7 +8,7 @@
 
   var E = window.BotEngine;
   var SVGNS = "http://www.w3.org/2000/svg";
-  var STORE_KEY = "strategy-backtest-lab-v1";
+  var STORE_KEY = "strategy-backtest-lab-v2";
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   // The settings of the Python bot. "Reset" returns to these.
@@ -528,6 +528,15 @@
         "% at its worst. A drawdown is the loss you would have had to sit through without giving up on the plan.",
       false,
     ]);
+
+    if (rules.sizePct < 100) {
+      notes.push([
+        "Each buy uses at most " +
+          rules.sizePct +
+          "% of the account, so most of the money stays in cash. That keeps both the gains and the losses small. Buy and hold in this comparison uses all the cash, so the two are not like for like.",
+        false,
+      ]);
+    }
 
     notes.push([
       "Shares were held on " +

@@ -349,9 +349,10 @@
               <div class="unit-wrap"><input type="number" id="cash" min="100" step="100" inputmode="decimal"><span class="unit">$</span></div>
             </div>
             <div class="field">
-              <label for="size">Cash used for each buy</label>
+              <label for="size">Largest position</label>
               <div class="unit-wrap"><input type="number" id="size" min="1" max="100" step="5" inputmode="decimal"><span class="unit">%</span></div>
             </div>
+            <p class="hint">The most of the account that one buy may use. The bot's risk manager allows 10%. Set 100 to put everything in, which makes both gains and losses about ten times larger.</p>
             <label class="check" for="fractional"><input type="checkbox" id="fractional"><span>Allow parts of a share. Off means whole shares only, as the bot does.</span></label>
 
             <div class="subhead">Realism</div>
@@ -395,7 +396,7 @@
 
       <section class="rail-section">
         <button type="button" class="btn" id="reset">Reset to the bot's settings</button>
-        <p class="hint">The bot's settings are SPY, the last year, a 20/50 moving average crossover and $10,000.</p>
+        <p class="hint">The bot's settings are SPY, the last year, a 20/50 moving average crossover, $10,000 and at most 10% of the account in the position.</p>
       </section>
     </aside>
 
@@ -490,7 +491,7 @@
 
       <footer class="foot">
         <p id="data-note"></p>
-        <p>The moving average crossover and the default trading rules follow the tradingbot project's <code>strategy.py</code> and <code>backtester.py</code>. The other strategies, the fees, the stops and the next-day timing exist only on this page.</p>
+        <p>The moving average crossover and the default trading rules follow the tradingbot project's <code>strategy.py</code> and <code>backtester.py</code>. The 10% position limit is the bot's <code>risk_manager.py</code> rule. The other strategies, the fees, the stops and the next-day timing exist only on this page.</p>
       </footer>
     </main>
   </div>

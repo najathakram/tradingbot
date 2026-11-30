@@ -91,18 +91,33 @@ def temporary_folders(monkeypatch, tmp_path):
     monkeypatch.setattr(backtester.config, "LOGS_DIR", tmp_path / "logs")
 
 
-@pytest.mark.parametrize("fast, slow, cash", [(20, 50, 10000), (5, 20, 10000), (10, 30, 2500)])
-def test_engine_matches_the_python_strategy_and_backtester(fast, slow, cash):
+@pytest.mark.parametrize(
+    "fast, slow, cash, limit",
+    [
+        (20, 50, 10000, 0.10),  # the bot's default: 10% of the account per position
+        (5, 20, 10000, 0.10),
+        (10, 30, 2500, 0.10),
+        (20, 50, 10000, 1.0),  # everything in
+        (5, 20, 150, 0.10),  # one share costs more than the limit, so buys are blocked
+    ],
+)
+def test_engine_matches_the_python_strategy_and_backtester(fast, slow, cash, limit):
     record = make_record()
     dates = pd.to_datetime(record["dates"], unit="D", origin="unix")
     prices = pd.DataFrame({"Close": record["close"]}, index=dates)
 
     python_signals = generate_signals(prices, fast, slow)
-    python_results = run_backtest(python_signals, cash)
+    python_results = run_backtest(python_signals, cash, max_position_percent=limit)
 
     [web] = run_engine(
         record,
-        [config_for(record, params={"fast": fast, "slow": slow}, rules={"cash": cash})],
+        [
+            config_for(
+                record,
+                params={"fast": fast, "slow": slow},
+                rules={"cash": cash, "sizePct": limit * 100},
+            )
+        ],
     )
 
     assert web["ok"]
@@ -119,7 +134,11 @@ def test_engine_matches_the_python_strategy_and_backtester(fast, slow, cash):
     assert metrics["trades"] == python_results["number_of_trades"]
     assert metrics["buys"] == python_results["buy_trades"]
     assert metrics["sells"] == python_results["sell_trades"]
-    assert metrics["skipped"] == python_results["skipped_signals"]
+    # The page counts a buy it cannot make as "skipped". The Python bot splits
+    # those into skipped signals and trades blocked by the risk manager.
+    assert metrics["skipped"] == (
+        python_results["skipped_signals"] + python_results["blocked_trade_count"]
+    )
     assert metrics["holdEndValue"] == pytest.approx(python_results["buy_and_hold_value"])
 
     python_trades = python_results["trades"]
@@ -127,6 +146,18 @@ def test_engine_matches_the_python_strategy_and_backtester(fast, slow, cash):
     assert [trade["price"] for trade in web["trades"]] == pytest.approx(list(python_trades["price"]))
     web_profits = [trade["profit"] for trade in web["trades"] if trade["action"] == "SELL"]
     assert web_profits == pytest.approx(list(python_trades["profit"].dropna()))
+
+
+def test_the_page_defaults_to_the_bots_10_percent_position_limit():
+    record = make_record()
+
+    [by_default, explicit] = run_engine(
+        record, [config_for(record), config_for(record, rules={"sizePct": 10})]
+    )
+
+    assert by_default["metrics"]["endValue"] == explicit["metrics"]["endValue"]
+    first_buy = by_default["trades"][0]
+    assert first_buy["value"] <= 10000 * 0.10
 
 
 def test_every_strategy_gives_alternating_buys_and_sells():
@@ -198,7 +229,7 @@ def test_stop_loss_sells_after_a_fall_and_never_holds_a_bigger_loss_overnight():
 def test_fractional_shares_spend_all_the_cash():
     record = make_record()
 
-    [result] = run_engine(record, [config_for(record, rules={"fractional": True})])
+    [result] = run_engine(record, [config_for(record, rules={"fractional": True, "sizePct": 100})])
 
     first_buy = result["trades"][0]
     assert first_buy["cashAfter"] == pytest.approx(0, abs=1e-6)
