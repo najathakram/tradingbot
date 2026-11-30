@@ -7,7 +7,8 @@ Run it from the project root folder:
 What it does, once, from top to bottom:
 1. Connects to the paper account (broker.py).
 2. Plans a BUY of 1 share of SPY.
-3. Sends that trade to the risk manager (risk_manager.py).
+3. Sends that trade to the risk manager (risk_manager.py), together with
+   the shares already held and the number of trades already made today.
 4. If the risk manager allows it, submits the paper order.
 5. Logs what happened (logger.py).
 6. If the risk manager blocks it, prints the reason and sends nothing.
@@ -22,7 +23,7 @@ of the automated tests in the tests/ folder.
 from datetime import date, timedelta
 
 from src import config
-from src.broker import get_account_info, submit_paper_order
+from src.broker import get_account_info, get_positions, submit_paper_order
 from src.data_loader import download_market_data
 from src.logger import count_trades_today, log_blocked_trade, log_error, log_trade
 from src.risk_manager import is_trade_allowed
@@ -53,7 +54,18 @@ def run_paper_order_test():
         # broker.py has already printed what went wrong.
         log_error("Paper order test stopped: no broker connection", location="test_paper_order")
         return "failed"
+    if account["portfolio_value"] is None:
+        print("\nThe paper account did not report its value, so the risk limits cannot be worked out.")
+        log_error("Paper order test stopped: no account value", location="test_paper_order")
+        return "failed"
     print(f"        Connected. Account value: ${account['portfolio_value']:,.2f} (simulated money)")
+
+    # The shares already held count towards the position limit.
+    positions = get_positions()
+    if positions is None:
+        log_error("Paper order test stopped: positions could not be read", location="test_paper_order")
+        return "failed"
+    print(f"        Shares of {TEST_SYMBOL} already held: {positions.get(TEST_SYMBOL, 0):g}")
 
     # --- Step 2: plan a tiny BUY order ---
     print(f"Step 2: planning to {TEST_SIDE} {TEST_QUANTITY} share of {TEST_SYMBOL}...")
@@ -68,23 +80,31 @@ def run_paper_order_test():
 
     # --- Step 3: send the trade through the risk manager first ---
     print("Step 3: asking the risk manager...")
+    try:
+        # How many paper trades were already logged today.
+        trades_today = count_trades_today()
+    except ValueError as error:
+        # If the count cannot be trusted, do not trade.
+        print(f"\nNo order was sent, because today's trades could not be counted:\n{error}")
+        log_error(f"Paper order test stopped: {error}", location="test_paper_order")
+        return "failed"
     check = is_trade_allowed(
         trade,
         account_value=account["portfolio_value"],
-        # How many paper trades were already logged today.
-        trades_today=count_trades_today(),
+        current_positions=positions,
+        trades_today=trades_today,
         max_daily_trades=config.MAX_DAILY_TRADES,
         max_position_percent=config.MAX_POSITION_PCT,
     )
 
-    # --- Step 6: if blocked, print the reason and send nothing ---
+    # --- If blocked: print the reason and send nothing (point 6 above) ---
     if not check["allowed"]:
         print(f"\nBLOCKED by the risk manager. No order was sent.\nReason: {check['reason']}")
         log_blocked_trade(TEST_SYMBOL, TEST_SIDE, TEST_QUANTITY, price, check["reason"])
         return "blocked"
     print(f"        Allowed. {check['reason']}")
 
-    # --- Step 4: approved, so submit the paper order ---
+    # --- Step 4: allowed, so submit the paper order ---
     print("Step 4: submitting the paper order...")
     order = submit_paper_order(TEST_SYMBOL, TEST_QUANTITY, TEST_SIDE)
 

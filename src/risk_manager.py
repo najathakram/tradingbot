@@ -26,17 +26,31 @@ safe. They only stop the most obvious mistakes.
 """
 
 import math
+import numbers
 
 # The only two kinds of trade the bot understands.
 VALID_SIDES = ["BUY", "SELL"]
 
 
-def _is_positive_number(value):
-    """True for a real number above zero. False for None, text, NaN or 0."""
+def _is_number(value):
+    """True for an ordinary number. False for None, text, NaN or infinity."""
     # bool is technically a number in Python (True == 1), so rule it out.
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    # numbers.Real also accepts the number types pandas and numpy use.
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         return False
-    return math.isfinite(value) and value > 0
+    return math.isfinite(value)
+
+
+def _is_positive_number(value):
+    """True for an ordinary number above zero."""
+    return _is_number(value) and value > 0
+
+
+def _is_valid_percent(value):
+    """True for a share written as a fraction: more than 0 and at most 1."""
+    # 0.10 means 10%. A value such as 10 is almost certainly a mistake for
+    # 0.10, and accepting it would switch the limit off.
+    return _is_positive_number(value) and value <= 1
 
 
 def calculate_position_size(account_value, price, max_position_percent=0.10):
@@ -48,7 +62,8 @@ def calculate_position_size(account_value, price, max_position_percent=0.10):
                           position. 0.10 means 10%.
 
     Returns a whole number of shares. Returns 0 if the price, the account
-    value or the percentage cannot be used.
+    value or the percentage cannot be used. The percentage must be written as
+    a fraction: 0.10 for 10%, never 10.
 
     Example: a $10,000 account with a 10% limit may put $1,000 into one
     position. At $50 a share that is 20 shares.
@@ -58,7 +73,7 @@ def calculate_position_size(account_value, price, max_position_percent=0.10):
         return 0
     if not _is_positive_number(price):
         return 0
-    if not _is_positive_number(max_position_percent):
+    if not _is_valid_percent(max_position_percent):
         return 0
 
     # Step 1: the most money allowed in one position.
@@ -83,7 +98,8 @@ def is_trade_allowed(
                           "quantity", for example
                           {"symbol": "SPY", "side": "BUY", "price": 50, "quantity": 10}
     account_value:        what the whole account is worth
-    current_positions:    shares already held, as {"SPY": 5}. None means none.
+    current_positions:    shares already held, as {"SPY": 5}. None means
+                          nothing is held.
     trades_today:         how many trades were already made today
     max_daily_trades:     the most trades allowed in one day
     max_position_percent: the largest share of the account allowed in one
@@ -93,10 +109,9 @@ def is_trade_allowed(
         {"allowed": True or False, "reason": "a plain explanation"}
 
     The checks run in order and the first one that fails blocks the trade.
+    If any of the limits themselves is not a sensible number, the trade is
+    blocked: a broken safety rule must never let a trade through.
     """
-    # Remember whether positions were given at all: None means "not known",
-    # which is different from an empty dictionary meaning "holding nothing".
-    positions_known = current_positions is not None
     if current_positions is None:
         current_positions = {}
 
@@ -107,6 +122,8 @@ def is_trade_allowed(
     symbol = trade.get("symbol")
     if not isinstance(symbol, str) or not symbol.strip():
         return _blocked("The trade has no symbol, so it is not clear what to trade.")
+    # " spy " and "SPY" are the same stock.
+    symbol = symbol.strip().upper()
 
     side = trade.get("side")
     if side not in VALID_SIDES:
@@ -118,13 +135,30 @@ def is_trade_allowed(
 
     quantity = trade.get("quantity")
     if not _is_positive_number(quantity):
-        return _blocked("The quantity is missing or not above 0. A trade needs at least 1 share.")
+        return _blocked("The quantity is missing or not above 0, so there is nothing to trade.")
 
     # --- Check 2: the account must have a known, positive value ---
     if not _is_positive_number(account_value):
         return _blocked("The account value is missing or not above 0, so the limits cannot be worked out.")
 
-    # --- Check 3: not too many trades in one day ---
+    # --- Check 3: the limits themselves must be usable ---
+    if not _is_valid_percent(max_position_percent):
+        return _blocked(
+            f"The position limit is '{max_position_percent}', but it must be more than 0 and "
+            "at most 1 (write 10% as 0.10). The trade is blocked to be safe."
+        )
+    counts_are_usable = (
+        _is_number(trades_today) and trades_today >= 0 and _is_number(max_daily_trades) and max_daily_trades >= 0
+    )
+    if not counts_are_usable:
+        return _blocked(
+            "The number of trades made today or the daily trade limit is not a usable "
+            "number. The trade is blocked to be safe."
+        )
+    if not isinstance(current_positions, dict):
+        return _blocked("The current positions are not a dictionary. The trade is blocked to be safe.")
+
+    # --- Check 4: not too many trades in one day ---
     # Trading again and again in one day is a common way to turn a small
     # mistake into a big one.
     if trades_today >= max_daily_trades:
@@ -133,10 +167,20 @@ def is_trade_allowed(
             f"({trades_today} made today). Try again on another day."
         )
 
-    shares_held = current_positions.get(symbol, 0)
+    # Find the shares already held of this stock, whatever case the symbol
+    # was written in.
+    shares_held = 0
+    for held_symbol, held_quantity in current_positions.items():
+        if str(held_symbol).strip().upper() == symbol:
+            shares_held = held_quantity
+    if not _is_number(shares_held) or shares_held < 0:
+        return _blocked(
+            f"The number of {symbol} shares already held is not a usable number. "
+            "The trade is blocked to be safe."
+        )
 
     if side == "BUY":
-        # --- Check 4: one position must not grow too large ---
+        # --- Check 5: one position must not grow too large ---
         # Count the shares already held plus the ones this trade would add.
         position_value = (shares_held + quantity) * price
         max_dollars = account_value * max_position_percent
@@ -149,10 +193,11 @@ def is_trade_allowed(
                 f"${account_value:,.2f} account)."
             )
     else:
-        # --- Check 5: you cannot sell shares you do not have ---
+        # --- Check 6: you cannot sell shares you do not have ---
         # Selling is not held to the position limit, because selling makes a
-        # position smaller. This check only runs when positions were given.
-        if positions_known and quantity > shares_held:
+        # position smaller. But selling more than is held would be "short
+        # selling", which this bot never does.
+        if quantity > shares_held:
             return _blocked(
                 f"The trade would sell {quantity} shares of {symbol}, but only "
                 f"{shares_held} are held."
@@ -185,6 +230,12 @@ if __name__ == "__main__":
         ("A side that is not BUY or SELL", {"symbol": "SPY", "side": "HOLD", "price": 50, "quantity": 10}, {}),
         ("A price of 0", {"symbol": "SPY", "side": "BUY", "price": 0, "quantity": 10}, {}),
         ("A quantity of 0", {"symbol": "SPY", "side": "BUY", "price": 50, "quantity": 0}, {}),
+        (
+            "A limit written as 10 instead of 0.10",
+            {"symbol": "SPY", "side": "BUY", "price": 50, "quantity": 10},
+            {"max_position_percent": 10},
+        ),
+        ("Selling shares that are not held", {"symbol": "SPY", "side": "SELL", "price": 50, "quantity": 5}, {}),
         (
             "Too many trades today",
             {"symbol": "SPY", "side": "BUY", "price": 50, "quantity": 10},

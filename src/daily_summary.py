@@ -17,9 +17,10 @@ trading only and is not financial advice.
 
 import csv
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 
 from src import config
+from src.logger import hide_secrets
 
 REPORT_NAME = "daily_summary.md"
 
@@ -33,7 +34,9 @@ def _read_csv_rows(file_name, day_text):
     path = config.LOGS_DIR / file_name
     if not path.exists():
         return []
-    with open(path, newline="", encoding="utf-8") as file:
+    # "utf-8-sig" also reads files that a spreadsheet program saved with a
+    # hidden marker at the start.
+    with open(path, newline="", encoding="utf-8-sig") as file:
         # Each timestamp starts with the date, for example "2024-01-02 09:30:00",
         # so its first 10 letters are the day.
         return [row for row in csv.DictReader(file) if (row.get("timestamp") or "")[:10] == day_text]
@@ -44,15 +47,16 @@ def _read_error_lines(day_text):
     path = config.LOGS_DIR / "errors.log"
     if not path.exists():
         return []
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
     return [line for line in lines if line[:10] == day_text]
 
 
 def _cell(value):
     """Make a value safe to put inside a markdown table cell."""
     # A "|" would be read as the start of a new column, and a line break
-    # would end the table row.
-    return str(value or "").replace("|", "/").replace("\n", " ").strip()
+    # would end the table row. hide_secrets is a second safety net: the logs
+    # should already be free of keys.
+    return hide_secrets(value or "").replace("|", "/").replace("\n", " ").strip()
 
 
 def generate_daily_summary(summary_date=None):
@@ -64,7 +68,21 @@ def generate_daily_summary(summary_date=None):
     Returns a dictionary with the counts and the path of the report.
     """
     # --- Step 1: decide which day to summarize ---
-    day_text = str(summary_date) if summary_date else date.today().isoformat()
+    if summary_date is None:
+        day = date.today()
+    elif isinstance(summary_date, datetime):
+        day = summary_date.date()  # drop the time of day
+    elif isinstance(summary_date, date):
+        day = summary_date
+    else:
+        try:
+            day = date.fromisoformat(str(summary_date).strip())
+        except ValueError:
+            raise ValueError(
+                f"'{summary_date}' is not a date this program understands. "
+                "Write it as year-month-day, for example 2024-01-31."
+            ) from None
+    day_text = day.isoformat()
 
     # --- Step 2: read that day's rows from each log ---
     signals = _read_csv_rows("signals.csv", day_text)
@@ -161,7 +179,7 @@ def generate_daily_summary(summary_date=None):
     # What went wrong.
     if errors:
         lines += ["## Errors", ""]
-        lines += [f"- {line}" for line in errors]
+        lines += [f"- {hide_secrets(line)}" for line in errors]
         lines.append("")
 
     # --- Step 5: questions to look into, based only on what was logged ---

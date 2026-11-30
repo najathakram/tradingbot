@@ -48,15 +48,25 @@ def _timestamp():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _hide_secrets(value):
-    """Return the value as text, with any API key or secret replaced."""
+def hide_secrets(value):
+    """Return the value as text, with any API key or secret replaced.
+
+    Use this on any text that will be printed, logged or put in a report and
+    that might contain something from the broker, such as an error message.
+    """
     text = "" if value is None else str(value)
     for name in SECRET_SETTINGS:
         secret = os.getenv(name, "")
-        # Very short values are skipped: they are placeholders, not real keys,
-        # and replacing them could hide ordinary words.
-        if len(secret) >= 8:
-            text = text.replace(secret, "[hidden]")
+        # A key can appear in more than one form. Error messages sometimes
+        # show it without the spaces around it, or with a tab or a new line
+        # written out as \t or \n. Hide every form.
+        forms = {secret, secret.strip(), secret.encode("unicode_escape").decode("ascii", "replace")}
+        # Longest first, so a longer form is not left half hidden.
+        for form in sorted(forms, key=len, reverse=True):
+            # Very short values are skipped: they are placeholders, not real
+            # keys, and replacing them could hide ordinary words.
+            if len(form) >= 8:
+                text = text.replace(form, "[hidden]")
     return text
 
 
@@ -81,7 +91,7 @@ def _append_csv_row(file_name, columns, row):
         writer = csv.DictWriter(file, fieldnames=columns)
         if needs_header:
             writer.writeheader()
-        writer.writerow({column: _hide_secrets(row.get(column, "")) for column in columns})
+        writer.writerow({column: hide_secrets(row.get(column, "")) for column in columns})
     return path
 
 
@@ -168,8 +178,8 @@ def log_error(error_message, location=""):
     config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
     path = config.LOGS_DIR / "errors.log"
     # Keep each error on one line so the file is easy to count and search.
-    message = _hide_secrets(error_message).replace("\r", " ").replace("\n", " ")
-    where = _hide_secrets(location) or "unknown"
+    message = hide_secrets(error_message).replace("\r", " ").replace("\n", " ")
+    where = hide_secrets(location) or "unknown"
     with open(path, "a", encoding="utf-8") as file:
         file.write(f"{_timestamp()} | error | {where} | {message}\n")
     return path
@@ -178,15 +188,43 @@ def log_error(error_message, location=""):
 def count_trades_today():
     """Count the paper trades already recorded in trades.csv today.
 
-    The risk manager uses this number for its daily trade limit.
+    The risk manager uses this number for its daily trade limit, so it must
+    not be wrong. If trades.csv cannot be read exactly as this file wrote it
+    (for example after it was edited and re-saved in a spreadsheet program),
+    this raises ValueError instead of guessing a number that is too low.
+
+    A missing file means no trade has been logged yet, so the count is 0.
+    Trades with the status "failed" are counted too, which errs on the safe
+    side.
     """
     path = config.LOGS_DIR / "trades.csv"
     if not path.exists():
         return 0
     today = datetime.now().strftime("%Y-%m-%d")
-    with open(path, newline="", encoding="utf-8") as file:
-        # Each timestamp starts with the date, so compare the first 10 letters.
-        return sum(1 for row in csv.DictReader(file) if (row.get("timestamp") or "")[:10] == today)
+    count = 0
+    # "utf-8-sig" also reads files that a spreadsheet program saved with a
+    # hidden marker at the start.
+    with open(path, newline="", encoding="utf-8-sig") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames != TRADE_COLUMNS:
+            raise ValueError(
+                f"{path} does not start with the expected column names, so today's "
+                "trades cannot be counted. Was it edited by hand? Rename it to keep it "
+                "and let the bot start a fresh file."
+            )
+        for line_number, row in enumerate(reader, start=2):
+            timestamp = row.get("timestamp") or ""
+            try:
+                datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                raise ValueError(
+                    f"Line {line_number} of {path} has the date '{timestamp}', which is not in "
+                    "the form 2024-01-02 09:30:00, so today's trades cannot be counted."
+                ) from None
+            # Each timestamp starts with the date, so compare the first 10 letters.
+            if timestamp[:10] == today:
+                count += 1
+    return count
 
 
 def get_logger() -> logging.Logger:

@@ -135,3 +135,48 @@ def test_count_trades_today(temporary_logs):
         file.write("2020-01-02 10:00:00,SPY,trade,BUY,1,10,submitted,old\n")
 
     assert logger.count_trades_today() == 2
+
+
+@pytest.mark.parametrize(
+    "stored_key, shown_in_error",
+    [
+        (" verysecretvalue987654321", "verysecretvalue987654321"),  # copied with a space in front
+        ("verysecretvalue987654321\n", "verysecretvalue987654321\\n"),  # the line break shown as \n
+        ("very\tsecretvalue987654321", "very\\tsecretvalue987654321"),  # a tab shown as \t
+    ],
+)
+def test_keys_are_hidden_in_every_form_an_error_can_show_them(temporary_logs, monkeypatch, stored_key, shown_in_error):
+    monkeypatch.setenv("ALPACA_SECRET_KEY", stored_key)
+
+    logger.log_error(f"Invalid header value: '{shown_in_error}'")
+
+    text = (temporary_logs / "errors.log").read_text()
+    assert "secretvalue" not in text
+    assert "[hidden]" in text
+    assert "secretvalue" not in logger.hide_secrets(f"value {shown_in_error} here")
+
+
+def test_count_trades_today_reads_a_file_saved_by_a_spreadsheet_program(temporary_logs):
+    logger.log_trade("SPY", "BUY", 1, 10, status="submitted")
+    path = temporary_logs / "trades.csv"
+    # Spreadsheet programs can add a hidden marker at the start of the file.
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+
+    assert logger.count_trades_today() == 1
+
+
+def test_count_trades_today_refuses_to_guess_when_the_header_is_wrong(temporary_logs):
+    temporary_logs.mkdir()
+    (temporary_logs / "trades.csv").write_text("2024-01-02 09:30:00,SPY,trade,BUY,1,10,submitted,\n")
+
+    with pytest.raises(ValueError, match="does not start with the expected column names"):
+        logger.count_trades_today()
+
+
+def test_count_trades_today_refuses_to_guess_when_a_date_was_changed(temporary_logs):
+    logger.log_trade("SPY", "BUY", 1, 10, status="submitted")
+    with open(temporary_logs / "trades.csv", "a", newline="") as file:
+        file.write("30/11/2026 09:30,SPY,trade,BUY,1,10,submitted,edited in a spreadsheet\n")
+
+    with pytest.raises(ValueError, match="Line 3 .* has the date '30/11/2026 09:30'"):
+        logger.count_trades_today()

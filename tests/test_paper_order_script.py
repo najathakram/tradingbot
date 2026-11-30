@@ -15,7 +15,12 @@ from src import test_paper_order as script
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """A fake paper account worth $100,000 and SPY at $500 a share."""
-    state = {"orders": [], "account": {"portfolio_value": 100000.0, "status": "ACTIVE"}, "order_ok": True}
+    state = {
+        "orders": [],
+        "account": {"portfolio_value": 100000.0, "status": "ACTIVE"},
+        "positions": {},  # the paper account holds nothing
+        "order_ok": True,
+    }
 
     def fake_submit(symbol, qty, side):
         state["orders"].append((symbol, qty, side))
@@ -24,6 +29,7 @@ def world(monkeypatch, tmp_path):
         return SimpleNamespace(id="order-123", status=SimpleNamespace(value="accepted"))
 
     monkeypatch.setattr(script, "get_account_info", lambda: state["account"])
+    monkeypatch.setattr(script, "get_positions", lambda: state["positions"])
     monkeypatch.setattr(script, "submit_paper_order", fake_submit)
     monkeypatch.setattr(script, "get_recent_price", lambda symbol: 500.0)
     monkeypatch.setattr(script.config, "LOGS_DIR", tmp_path / "logs")
@@ -109,3 +115,42 @@ def test_a_missing_price_means_no_order(world, monkeypatch):
 
 def test_the_script_only_ever_plans_one_tiny_buy():
     assert (script.TEST_SYMBOL, script.TEST_QUANTITY, script.TEST_SIDE) == ("SPY", 1, "BUY")
+
+
+def test_shares_already_held_count_towards_the_limit(world, capsys):
+    # 20 shares at $500 are already $10,000, exactly 10% of the account.
+    # One more share would go over the limit.
+    world["positions"] = {"SPY": 20.0}
+
+    assert script.run_paper_order_test() == "blocked"
+
+    assert world["orders"] == []
+    assert "The position would be worth $10,500.00" in capsys.readouterr().out
+
+
+def test_no_order_when_positions_cannot_be_read(world):
+    world["positions"] = None
+
+    assert script.run_paper_order_test() == "failed"
+
+    assert world["orders"] == []
+    assert "positions could not be read" in (world["logs"] / "errors.log").read_text()
+
+
+def test_no_order_when_the_account_value_is_unknown(world):
+    world["account"] = {"portfolio_value": None, "status": "ACTIVE"}
+
+    assert script.run_paper_order_test() == "failed"
+
+    assert world["orders"] == []
+
+
+def test_no_order_when_todays_trades_cannot_be_counted(world, capsys):
+    # A trades.csv that was edited by hand and lost its header.
+    world["logs"].mkdir()
+    (world["logs"] / "trades.csv").write_text("30/11/2026,SPY,trade,BUY,1,500,submitted,\n")
+
+    assert script.run_paper_order_test() == "failed"
+
+    assert world["orders"] == []
+    assert "today's trades could not be counted" in capsys.readouterr().out

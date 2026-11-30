@@ -21,6 +21,7 @@ To test the connection (this does not place an order), run:
 
 import math
 import os
+import uuid
 
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
@@ -30,7 +31,7 @@ from dotenv import load_dotenv
 
 # Importing config also checks that TRADING_MODE is "paper".
 from src import config  # noqa: F401  (imported for that safety check)
-from src.logger import log_error
+from src.logger import hide_secrets, log_error
 
 # Read the .env file so os.getenv() below can see the keys. The keys are only
 # ever read from there. They are never written in the code or printed.
@@ -56,8 +57,9 @@ def get_trading_client():
     it has already printed what to fix.
     """
     # --- Step 1: load the three settings from the environment ---
-    api_key = os.getenv("ALPACA_API_KEY", "")
-    secret_key = os.getenv("ALPACA_SECRET_KEY", "")
+    # .strip() removes spaces or line breaks that were copied by accident.
+    api_key = os.getenv("ALPACA_API_KEY", "").strip()
+    secret_key = os.getenv("ALPACA_SECRET_KEY", "").strip()
     base_url = os.getenv("ALPACA_BASE_URL", "")
 
     # --- Step 2: stop with a clear message if a key is missing ---
@@ -79,6 +81,22 @@ def get_trading_client():
         log_error(f"Missing settings: {', '.join(missing)}", location="broker.get_trading_client")
         return None
 
+    # A real key is one unbroken word. A space or a tab inside it means it
+    # was pasted wrongly, and sending it would only produce a confusing error.
+    broken = [
+        name
+        for name, value in [("ALPACA_API_KEY", api_key), ("ALPACA_SECRET_KEY", secret_key)]
+        if any(character.isspace() for character in value)
+    ]
+    if broken:
+        print(
+            f"\nCannot connect: {', '.join(broken)} in your .env file contains a space, a tab "
+            "or a line break.\nA key is one unbroken word. Copy it again from the Alpaca "
+            "PAPER dashboard."
+        )
+        log_error(f"Settings contain white space: {', '.join(broken)}", location="broker.get_trading_client")
+        return None
+
     # --- Step 3: confirm the address is the PAPER trading address ---
     # Tidy the address first, so a trailing "/" or "/v2" does not matter.
     tidy_url = base_url.strip().rstrip("/")
@@ -88,7 +106,7 @@ def get_trading_client():
         print(
             "\nCannot connect: ALPACA_BASE_URL in your .env file is not the paper "
             "trading address.\n"
-            f"  It is set to: {base_url or '(nothing)'}\n"
+            f"  It is set to: {_safe_to_show(base_url)}\n"
             f"  It must be:   {PAPER_BASE_URL}\n"
             "This bot only works with paper trading, so it refuses any other address."
         )
@@ -99,6 +117,17 @@ def get_trading_client():
     # paper=True makes the Alpaca library use the paper trading address. This
     # code never passes any other address to it.
     return TradingClient(api_key=api_key, secret_key=secret_key, paper=True)
+
+
+def _safe_to_show(address):
+    """Return the address for printing, unless it might be something secret."""
+    if not address.strip():
+        return "(nothing)"
+    # Only show it if it really looks like a web address. If a key was pasted
+    # into this setting by mistake, it must not be printed.
+    if not address.strip().lower().startswith(("http://", "https://")):
+        return "(something that is not a web address)"
+    return hide_secrets(address.strip())
 
 
 def _explain_broker_error(error, action):
@@ -113,8 +142,11 @@ def _explain_broker_error(error, action):
         hint = "Alpaca refused the request. The details below say why."
     else:
         hint = "Alpaca could not be reached. Check your internet connection and try again."
-    print(f"\nCould not {action}.\n{hint}\nDetails: {error}")
-    log_error(f"Could not {action}: {error}", location="broker")
+    # An error message from the network can contain what was sent, so hide
+    # any key in it before it is shown or logged.
+    details = hide_secrets(error)
+    print(f"\nCould not {action}.\n{hint}\nDetails: {details}")
+    log_error(f"Could not {action}: {details}", location="broker")
 
 
 def get_account_info():
@@ -148,6 +180,26 @@ def get_account_info():
         "currency": account.currency,
         "trading_blocked": bool(account.trading_blocked),
     }
+
+
+def get_positions():
+    """Read the shares the paper account holds right now.
+
+    Returns a dictionary such as {"SPY": 3.0, "AAPL": 10.0}. An account that
+    holds nothing gives an empty dictionary. Returns None if the positions
+    could not be read (the reason has been printed).
+
+    The risk manager needs this to know how big a position already is.
+    """
+    client = get_trading_client()
+    if client is None:
+        return None
+    try:
+        positions = client.get_all_positions()
+    except Exception as error:  # explain any failure instead of crashing
+        _explain_broker_error(error, "read the paper account's positions")
+        return None
+    return {position.symbol: float(position.qty) for position in positions}
 
 
 def submit_paper_order(symbol, qty, side):
@@ -203,11 +255,15 @@ def submit_paper_order(symbol, qty, side):
     # --- Step 4: build and send the order ---
     # A market order trades at the next available price. "DAY" means it is
     # cancelled at the end of the trading day if it has not been filled.
+    # client_order_id is our own unique label for this one order. If the same
+    # request ever reaches Alpaca twice, for example after a network retry,
+    # Alpaca refuses the second copy because the label was already used.
     order_request = MarketOrderRequest(
         symbol=symbol,
         qty=qty,
         side=OrderSide.BUY if side == "BUY" else OrderSide.SELL,
         time_in_force=TimeInForce.DAY,
+        client_order_id=f"tradingbot-{uuid.uuid4().hex}",
     )
     try:
         order = client.submit_order(order_data=order_request)

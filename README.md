@@ -155,10 +155,10 @@ Send one tiny test order, a BUY of 1 share of SPY:
 python -m src.test_paper_order
 ```
 
-That script runs once and stops. It asks the risk manager first, submits the
-paper order only if it is allowed, and logs the result. If the market is
-closed, the order waits until it opens. You can cancel it in the Alpaca paper
-dashboard.
+That script runs once and stops. It reads the shares the paper account already
+holds, asks the risk manager, submits the paper order only if it is allowed,
+and logs the result. If the market is closed, the order waits until it opens.
+You can cancel it in the Alpaca paper dashboard.
 
 ### 8. Write the daily summary
 
@@ -280,7 +280,11 @@ price or the account value cannot be used.
 - the day's trades have reached the limit (3 by default)
 - a BUY would make the position larger than 10% of the account, counting
   shares already held
-- a SELL is for more shares than are held (only when positions are given)
+- a SELL is for more shares than are held. Selling shares you do not have is
+  called short selling, and this bot never does it
+- one of the limits is itself not a usable number, for example a position
+  limit written as `10` instead of `0.10`. A broken safety rule blocks the
+  trade instead of letting it through
 
 A SELL is not held to the position limit, because selling makes a position
 smaller. Run `python -m src.risk_manager` to see examples.
@@ -367,8 +371,8 @@ The page has its own copy of the calculations, written in JavaScript in
 - Never put keys in `.env.example`, in the code, in a chat, or in a commit.
 - Use **paper trading** keys only. `broker.py` refuses to connect unless
   `ALPACA_BASE_URL` is Alpaca's paper trading address.
-- The logs replace any key from your `.env` file with `[hidden]` before
-  writing, as a safety net.
+- The logs, the error messages on screen and the daily summary replace any key
+  from your `.env` file with `[hidden]`, as a safety net.
 - If a key is ever shared or committed by accident, revoke it in the Alpaca
   dashboard and create a new one.
 
@@ -378,5 +382,8 @@ The page has its own copy of the calculations, written in JavaScript in
   logs it, and decides whether to send a paper order.
 - A stop-loss and a daily loss limit in the Python bot. `STOP_LOSS_PCT` and
   `MAX_DAILY_LOSS_PCT` are in `.env.example` but nothing uses them yet.
-- Reading the positions already held in the paper account before a paper
-  order is checked.
+- Counting orders that are still waiting to be filled. The paper order test
+  counts the shares already held, but not an order sent earlier that has not
+  filled yet (for example one sent while the market was closed).
+- Counting the day's trades from the broker. The daily trade limit counts rows
+  in `logs/trades.csv`, so deleting that file resets it.

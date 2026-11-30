@@ -1,6 +1,6 @@
 """Tests for src/daily_summary.py."""
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -128,6 +128,17 @@ def test_only_the_chosen_day_is_counted(temporary_folders):
     assert old_day["errors"] == 1
     assert old_day["total_paper_trades"] == 0
     assert generate_daily_summary(date(2020, 1, 2))["total_signals"] == 2
+    assert generate_daily_summary(datetime(2020, 1, 2, 15, 30))["total_signals"] == 2
+    assert generate_daily_summary(" 2020-01-02 ")["total_signals"] == 2
+
+
+@pytest.mark.parametrize("bad_date", ["30/11/2026", "yesterday", "2026-13-45", 12345])
+def test_a_date_that_cannot_be_read_is_an_error_not_an_empty_report(temporary_folders, bad_date):
+    log_a_busy_day()
+
+    with pytest.raises(ValueError, match="is not a date this program understands"):
+        generate_daily_summary(bad_date)
+    assert not (temporary_folders / "reports" / "daily_summary.md").exists()
 
 
 def test_signals_without_trades_are_pointed_out(temporary_folders):

@@ -376,3 +376,34 @@ def test_the_report_says_when_nothing_was_blocked(temporary_folders):
 def test_the_position_limit_must_be_a_fraction(bad_percent):
     with pytest.raises(ValueError, match="Write 10% as 0.10"):
         run_backtest(example_data(), max_position_percent=bad_percent)
+
+
+# --- Fixes from the code review ---
+
+
+def test_a_price_of_zero_gives_a_friendly_error():
+    with pytest.raises(ValueError, match="price of 0 or less"):
+        run_backtest(make_data([10, 0, 12], ["BUY", "HOLD", "HOLD"]))
+
+
+@pytest.mark.parametrize("bad_signal", ["buy", "Sell", "WAIT", None])
+def test_unknown_signals_give_a_friendly_error(bad_signal):
+    with pytest.raises(ValueError, match="only understands BUY, SELL and HOLD"):
+        run_backtest(make_data([10, 11, 12], ["BUY", bad_signal, "HOLD"]))
+
+
+def test_starting_cash_must_be_a_real_number():
+    with pytest.raises(ValueError, match="starting_cash must be more than 0"):
+        run_backtest(example_data(), starting_cash=float("nan"))
+
+
+def test_the_daily_trade_limit_counts_trades_on_the_same_day():
+    # Four rows that all carry the same date, as hourly data would.
+    data = make_data([50, 51, 52, 53], ["BUY", "SELL", "BUY", "SELL"])
+    data.index = pd.to_datetime(["2024-01-01"] * 4)
+
+    results = run_backtest(data, starting_cash=10000, max_daily_trades=2)
+
+    assert list(results["trades"]["action"]) == ["BUY", "SELL"]
+    assert results["blocked_trade_count"] == 1
+    assert "daily limit of 2 trades" in results["blocked_trades"]["reason"].iloc[0]

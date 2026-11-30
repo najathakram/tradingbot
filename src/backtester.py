@@ -21,6 +21,7 @@ To try it on SPY prices, run this from the project root folder:
 A good backtest result does not mean a strategy will work in the future.
 """
 
+import math
 from datetime import datetime
 
 import pandas as pd
@@ -84,7 +85,18 @@ def run_backtest(
             "The Close column has missing values, so the portfolio cannot be "
             "valued on those days. Check the data with preview_market_data()."
         )
-    if starting_cash <= 0:
+    if (data["Close"] <= 0).any():
+        raise ValueError(
+            "The Close column has a price of 0 or less, which cannot be a real price. "
+            "Check the data with preview_market_data()."
+        )
+    unknown_signals = sorted({str(value) for value in data["signal"]} - {"BUY", "SELL", "HOLD"})
+    if unknown_signals:
+        raise ValueError(
+            f"The signal column has values the backtester does not know: {unknown_signals}. "
+            "It only understands BUY, SELL and HOLD, in capital letters."
+        )
+    if not math.isfinite(starting_cash) or starting_cash <= 0:
         raise ValueError("starting_cash must be more than 0, for example 10000.")
     if not 0 < max_position_percent <= 1:
         raise ValueError(
@@ -144,13 +156,15 @@ def run_backtest(
 
         # --- 3b: ask the risk manager before any trade is simulated ---
         if trade is not None:
+            # Count the trades already simulated on this same day. With daily
+            # prices there is one row per day, so this is normally 0.
+            today = _format_day(day)
+            trades_today = sum(1 for earlier in trades if earlier["date"] == today)
             check = is_trade_allowed(
                 trade,
                 account_value,
                 current_positions={symbol: shares},
-                # Daily prices give at most one signal a day, so no trade has
-                # been made yet on this day.
-                trades_today=0,
+                trades_today=trades_today,
                 max_daily_trades=max_daily_trades,
                 max_position_percent=max_position_percent,
             )

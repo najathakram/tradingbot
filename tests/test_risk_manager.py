@@ -38,6 +38,8 @@ def test_position_size_is_whole_shares_within_10_percent(account_value, price, e
 def test_position_size_uses_the_given_percentage():
     assert calculate_position_size(10000, 50, max_position_percent=0.25) == 50
     assert calculate_position_size(10000, 50, max_position_percent=1.0) == 200
+    # 10 is almost certainly a mistake for 0.10, so it is refused.
+    assert calculate_position_size(10000, 50, max_position_percent=10) == 0
 
 
 @pytest.mark.parametrize("bad", [0, -5, None, "50", math.nan, math.inf, True])
@@ -145,7 +147,7 @@ def test_selling_is_not_held_to_the_position_limit():
     assert is_trade_allowed(trade, 10000, current_positions={"SPY": 20})["allowed"] is True
 
 
-def test_selling_more_than_is_held_is_blocked_when_positions_are_known():
+def test_selling_more_than_is_held_is_blocked():
     trade = good_trade(side="SELL", quantity=10)
 
     too_many = is_trade_allowed(trade, 10000, current_positions={"SPY": 4})
@@ -155,8 +157,11 @@ def test_selling_more_than_is_held_is_blocked_when_positions_are_known():
     holding_nothing = is_trade_allowed(trade, 10000, current_positions={})
     assert holding_nothing["allowed"] is False
 
-    # When positions are not given at all, the check cannot run.
-    assert is_trade_allowed(trade, 10000)["allowed"] is True
+    # Positions left out means nothing is held, so there is nothing to sell.
+    # Allowing it would be short selling.
+    not_given = is_trade_allowed(trade, 10000)
+    assert not_given["allowed"] is False
+    assert "only 0 are held" in not_given["reason"]
 
 
 def test_the_first_failed_check_decides_the_reason():
@@ -164,3 +169,72 @@ def test_the_first_failed_check_decides_the_reason():
     answer = is_trade_allowed({"side": "HOLD", "price": 0, "quantity": 0}, account_value=0, trades_today=9)
 
     assert "has no symbol" in answer["reason"]
+
+
+# --- A broken limit must never let a trade through ---
+
+
+@pytest.mark.parametrize("bad_percent", [math.nan, math.inf, 10, 1.01, 0, -0.1, None, "0.10", True])
+def test_a_position_limit_that_is_not_a_fraction_blocks_the_trade(bad_percent):
+    # A huge buy that any working limit would stop.
+    huge = good_trade(quantity=100000)
+
+    answer = is_trade_allowed(huge, 10000, max_position_percent=bad_percent)
+
+    assert answer["allowed"] is False
+    assert "write 10% as 0.10" in answer["reason"]
+    # A sensible trade is blocked too: the limit itself is broken.
+    assert is_trade_allowed(good_trade(), 10000, max_position_percent=bad_percent)["allowed"] is False
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"trades_today": math.nan},
+        {"trades_today": -5},
+        {"trades_today": None},
+        {"trades_today": "2"},
+        {"max_daily_trades": math.nan},
+        {"max_daily_trades": None},
+        {"max_daily_trades": -1},
+        {"trades_today": 99, "max_daily_trades": math.nan},
+    ],
+)
+def test_unusable_trade_counts_block_the_trade(counts):
+    answer = is_trade_allowed(good_trade(), 10000, **counts)
+
+    assert answer["allowed"] is False
+    assert "blocked to be safe" in answer["reason"]
+
+
+@pytest.mark.parametrize("held", [math.nan, -3, None, "15"])
+def test_an_unusable_number_of_shares_held_blocks_the_trade(held):
+    answer = is_trade_allowed(good_trade(), 10000, current_positions={"SPY": held})
+
+    assert answer["allowed"] is False
+    assert "already held is not a usable number" in answer["reason"]
+
+
+def test_positions_must_be_a_dictionary():
+    answer = is_trade_allowed(good_trade(), 10000, current_positions=["SPY", 15])
+
+    assert answer["allowed"] is False
+
+
+@pytest.mark.parametrize("symbol", ["spy", " SPY ", "Spy"])
+def test_the_symbol_is_matched_whatever_its_case(symbol):
+    # 20 shares are already held, which is exactly the limit.
+    answer = is_trade_allowed(good_trade(symbol=symbol), 10000, current_positions={"SPY": 20})
+    assert answer["allowed"] is False
+
+    answer = is_trade_allowed(good_trade(), 10000, current_positions={symbol: 20})
+    assert answer["allowed"] is False
+
+
+def test_numbers_from_pandas_and_numpy_are_accepted():
+    import numpy as np
+
+    trade = good_trade(price=np.float64(50.0), quantity=np.int64(10))
+
+    assert is_trade_allowed(trade, np.float64(10000.0), current_positions={"SPY": np.int64(5)})["allowed"] is True
+    assert calculate_position_size(np.float64(10000.0), np.float64(50.0)) == 20

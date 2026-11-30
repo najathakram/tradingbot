@@ -40,6 +40,11 @@ class FakeClient:
             trading_blocked=False,
         )
 
+    def get_all_positions(self):
+        if FakeClient.fail_with:
+            raise FakeClient.fail_with
+        return [SimpleNamespace(symbol="SPY", qty="3"), SimpleNamespace(symbol="AAPL", qty="1.5")]
+
     def submit_order(self, order_data):
         if FakeClient.fail_with:
             raise FakeClient.fail_with
@@ -231,3 +236,70 @@ def test_a_rejected_order_is_explained_and_logged(capsys, fake_alpaca):
     assert "Could not submit the paper BUY order for SPY." in output
     assert "Alpaca refused the request" in output
     assert "insufficient buying power" in (fake_alpaca / "errors.log").read_text()
+
+
+# --- Fixes from the code review ---
+
+
+def test_spaces_and_line_breaks_around_a_key_are_removed(monkeypatch):
+    monkeypatch.setenv("ALPACA_API_KEY", f"  {FAKE_KEY}\n")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", f"\t{FAKE_SECRET} ")
+
+    client = broker.get_trading_client()
+
+    assert client.kwargs["api_key"] == FAKE_KEY
+    assert client.kwargs["secret_key"] == FAKE_SECRET
+
+
+def test_a_key_with_a_space_or_tab_inside_is_refused_without_showing_it(monkeypatch, capsys, fake_alpaca):
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "verysecret\tvalue987654321")
+
+    assert broker.get_trading_client() is None
+
+    output = capsys.readouterr().out
+    assert "ALPACA_SECRET_KEY in your .env file contains a space, a tab or a line break" in output
+    assert "value987654321" not in output
+    assert "value987654321" not in (fake_alpaca / "errors.log").read_text()
+    assert FakeClient.created == []
+
+
+def test_a_key_inside_an_error_is_hidden_on_screen_too(capsys):
+    FakeClient.fail_with = ConnectionError(f"Invalid header value: '{FAKE_SECRET}' for key {FAKE_KEY}")
+
+    broker.get_account_info()
+
+    output = capsys.readouterr().out
+    assert FAKE_SECRET not in output
+    assert FAKE_KEY not in output
+    assert "[hidden]" in output
+
+
+def test_an_address_that_is_not_a_web_address_is_not_printed(monkeypatch, capsys):
+    # Someone pasted a key into the address setting by mistake.
+    monkeypatch.setenv("ALPACA_BASE_URL", "PKANOTHERKEY0987654321")
+
+    assert broker.get_trading_client() is None
+
+    output = capsys.readouterr().out
+    assert "PKANOTHERKEY0987654321" not in output
+    assert "(something that is not a web address)" in output
+
+
+def test_get_positions_returns_shares_by_symbol():
+    assert broker.get_positions() == {"SPY": 3.0, "AAPL": 1.5}
+
+
+def test_get_positions_is_none_when_it_fails(capsys):
+    FakeClient.fail_with = ConnectionError("network is down")
+
+    assert broker.get_positions() is None
+    assert "Could not read the paper account's positions." in capsys.readouterr().out
+
+
+def test_every_order_carries_its_own_unique_label():
+    broker.submit_paper_order("SPY", 1, "BUY")
+    broker.submit_paper_order("SPY", 1, "BUY")
+
+    first, second = (client.orders[0].client_order_id for client in FakeClient.created)
+    assert first.startswith("tradingbot-") and second.startswith("tradingbot-")
+    assert first != second
