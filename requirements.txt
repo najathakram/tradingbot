@@ -1,0 +1,20 @@
+# Install with:  pip install -r requirements.txt
+
+# --- Data handling ---
+pandas
+numpy
+
+# --- Historical stock data ---
+yfinance
+
+# --- Charts for backtest results and reports ---
+matplotlib
+
+# --- Loads settings and keys from the .env file ---
+python-dotenv
+
+# --- Testing ---
+pytest
+
+# --- Paper trading (uncomment when you reach that step) ---
+# alpaca-py

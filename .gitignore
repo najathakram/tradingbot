@@ -1,0 +1,43 @@
+# --- Secrets (never commit these) ---
+.env
+.env.*
+!.env.example
+
+# --- Generated data, logs and reports ---
+# The folders are kept in git via .gitkeep, but their contents are not.
+data/raw/*
+data/processed/*
+logs/*
+reports/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!logs/.gitkeep
+!reports/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+
+# --- Test and tool caches ---
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Editors and OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
