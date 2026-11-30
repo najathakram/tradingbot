@@ -5,18 +5,15 @@ Use it from other files like this:
     from src.strategy import generate_signals
     prices_with_signals = generate_signals(prices)
 
-To try it on its own, run this from the project root folder:
+To see its signals on real SPY prices, run this from the project root folder:
 
-    python -m src.data_loader     (once, to download SPY prices)
-    python -m src.strategy
+    python -m src.test_strategy_output
 
 This file only looks at prices and labels days BUY, SELL or HOLD. It never
 places trades. A plain-English explanation of the strategy is at the bottom.
 """
 
 import pandas as pd
-
-from src import config
 
 
 def generate_signals(data, short_window=20, long_window=50):
@@ -98,36 +95,6 @@ def generate_signals(data, short_window=20, long_window=50):
     data.loc[(trend == "down") & (previous_trend == "up"), "signal"] = "SELL"
 
     return data
-
-
-# --- Simple test ---
-# This part only runs when you start this file directly with:
-#     python -m src.strategy
-# It reads the SPY prices saved by data_loader.py and shows the signals.
-if __name__ == "__main__":
-    csv_path = config.RAW_DATA_DIR / "SPY.csv"
-
-    if not csv_path.exists():
-        print("No SPY data found yet. Download it first with:")
-        print("    python -m src.data_loader")
-    else:
-        # Read the saved prices, using the Date column as the row labels.
-        spy_prices = pd.read_csv(csv_path, index_col="Date", parse_dates=True)
-
-        try:
-            result = generate_signals(spy_prices, config.SHORT_WINDOW, config.LONG_WINDOW)
-        except ValueError as error:
-            print(f"Something went wrong:\n{error}")
-        else:
-            # Keep only the days with a BUY or SELL signal.
-            signal_days = result[result["signal"] != "HOLD"]
-            print(
-                f"Checked {len(result)} days of SPY prices with a "
-                f"{config.SHORT_WINDOW}-day and a {config.LONG_WINDOW}-day moving average."
-            )
-            print(f"Found {len(signal_days)} BUY/SELL signals:\n")
-            print(signal_days[["Close", "short_ma", "long_ma", "signal"]].round(2))
-            print("\nThese are signals on past prices for learning. They are not advice.")
 
 
 # =============================================================================

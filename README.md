@@ -105,24 +105,41 @@ Date
 ### 4. See the strategy's signals
 
 ```bash
-python -m src.strategy
+python -m src.test_strategy_output
 ```
 
-This reads the SPY prices saved in step 3 and prints the days the strategy
-signals BUY or SELL. Expected output (yours will differ):
+This loads the SPY prices saved in step 3 (or downloads them if the file is
+not there), runs the strategy, and prints its signals. Expected output (yours
+will differ):
 
 ```
-Checked 250 days of SPY prices with a 20-day and a 50-day moving average.
-Found 3 BUY/SELL signals:
+Loading SPY data from .../data/raw/SPY.csv
+Using 250 days of prices, from 2025-12-01 to 2026-11-27.
+Ran the strategy with a 20-day short average and a 50-day long average.
 
+--- All BUY and SELL signals ---
              Close  short_ma  long_ma signal
 Date
 2026-03-02  681.06    682.07   682.52   SELL
 2026-04-23  704.88    674.13   672.19    BUY
 2026-11-05  733.00    765.53   765.83   SELL
 
-These are signals on past prices for learning. They are not advice.
+--- Signal counts ---
+Total BUY signals:  1
+Total SELL signals: 2
+
+--- Last 10 rows ---
+             Close  short_ma  long_ma signal
+Date
+2026-11-13  754.37    759.02   764.09   HOLD
+...
+2026-11-27  728.32    738.28   757.20   HOLD
+
+These are signals on past prices, for learning. They are not advice.
 ```
+
+The script keeps using the saved `data/raw/SPY.csv`. To get newer prices, run
+step 3 again first.
 
 ### 5. Run the tests
 
@@ -145,6 +162,7 @@ tradingbot/
 │   ├── config.py
 │   ├── data_loader.py
 │   ├── strategy.py
+│   ├── test_strategy_output.py
 │   ├── backtester.py
 │   ├── risk_manager.py
 │   ├── logger.py
@@ -158,7 +176,8 @@ tradingbot/
 │   ├── conftest.py
 │   ├── test_app.py
 │   ├── test_data_loader.py
-│   └── test_strategy.py
+│   ├── test_strategy.py
+│   └── test_strategy_output_script.py
 ├── .env.example
 ├── .gitignore
 ├── pytest.ini
@@ -174,6 +193,7 @@ tradingbot/
 | `config.py` | All settings in one place, read from your `.env` file. Refuses any trading mode other than `paper`. | Built |
 | `data_loader.py` | Downloads daily prices from Yahoo Finance, saves them as CSV files, and previews them. | Built |
 | `strategy.py` | The moving average crossover: labels each day BUY, SELL or HOLD. | Built |
+| `test_strategy_output.py` | A script you run to see the strategy's signals on SPY prices. | Built |
 | `backtester.py` | Replays the strategy on past prices with pretend money. | Placeholder |
 | `risk_manager.py` | Rules that limit losses: position size, stop-loss, daily loss limit. | Placeholder |
 | `logger.py` | Writes messages to the screen and to `logs/trading_bot.log`. | Messages built, trade log is a placeholder |
