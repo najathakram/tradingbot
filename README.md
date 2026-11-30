@@ -4,12 +4,12 @@ A beginner-friendly Python trading bot that tests a moving average crossover
 strategy on historical stock data, and can later be connected to a paper
 trading account.
 
-> **Status: step 1 of 8 is built.** The bot can download historical prices. The
-> strategy, backtester and everything after it are not written yet.
+> **Status: first version.** The app starts and can download historical
+> prices. The strategy, backtester, risk rules and daily summary are
+> placeholders that still need to be built.
 
-> **Disclaimer:** this project is for learning. It is not financial advice.
-> Use paper trading (fake money) only until you fully understand what the bot
-> does.
+> **Disclaimer:** this project is for education only. It is not financial
+> advice. It does not trade real money, and it has no broker connection.
 
 ## What the bot will do
 
@@ -24,19 +24,93 @@ trading account.
 6. **Log trades** - record every decision and order.
 7. **Generate daily summaries** - write a short report of each day's activity.
 
+## How to run the project
+
+You need Python 3.10 or newer. Run every command from the project root folder
+(the folder that contains `src/`).
+
+### 1. Set up (only needed once)
+
+```bash
+# Create and activate a virtual environment
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+
+# Install the packages
+pip install -r requirements.txt
+
+# Create your own settings file (optional for now)
+cp .env.example .env
+```
+
+You do not need any API keys for this version.
+
+### 2. Start the app
+
+```bash
+python -m src.main
+```
+
+Expected output:
+
+```
+Beginner trading bot project is ready.
+```
+
+### 3. Download some price data
+
+```bash
+python -m src.data_loader
+```
+
+This downloads the last year of daily prices for SPY and saves them to
+`data/raw/SPY.csv`. Expected output (your dates and prices will differ):
+
+```
+2026-11-30 08:16:35 INFO Saved 250 days of SPY prices to .../data/raw/SPY.csv
+
+Downloaded 250 trading days of SPY data.
+
+First 5 days:
+                  Open        High         Low       Close    Volume
+Date
+2025-12-01  671.564717  675.700094  671.495457  673.009155  61201200
+...
+```
+
+### 4. Run the tests
+
+```bash
+python -m pytest
+```
+
+The tests use made-up prices, so they work without an internet connection.
+
+> **Why `python -m src.main` and not `python src/main.py`?** The files in
+> `src/` import each other with lines like `from src import config`. That only
+> works when Python is started from the project root with `-m`.
+
 ## Project structure
 
 ```
 tradingbot/
 ├── src/
-│   └── fetch_data.py
+│   ├── main.py
+│   ├── config.py
+│   ├── data_loader.py
+│   ├── strategy.py
+│   ├── backtester.py
+│   ├── risk_manager.py
+│   ├── logger.py
+│   └── daily_summary.py
 ├── data/
 │   ├── raw/
 │   └── processed/
 ├── logs/
 ├── reports/
 ├── tests/
-│   └── test_fetch_data.py
+│   ├── test_app.py
+│   └── test_data_loader.py
 ├── .env.example
 ├── .gitignore
 ├── pytest.ini
@@ -44,68 +118,61 @@ tradingbot/
 └── README.md
 ```
 
+### Code files in `src/`
+
+| File | What it does | Status |
+| --- | --- | --- |
+| `main.py` | The starting point. Later it will run all the steps in order. | Prints the ready message |
+| `config.py` | All settings in one place, read from your `.env` file. Refuses any trading mode other than `paper`. | Built |
+| `data_loader.py` | Downloads daily prices from Yahoo Finance and saves them as CSV files. | Built |
+| `strategy.py` | The moving average crossover: decides when to buy and sell. | Placeholder |
+| `backtester.py` | Replays the strategy on past prices with pretend money. | Placeholder |
+| `risk_manager.py` | Rules that limit losses: position size, stop-loss, daily loss limit. | Placeholder |
+| `logger.py` | Writes messages to the screen and to `logs/trading_bot.log`. | Messages built, trade log is a placeholder |
+| `daily_summary.py` | Writes a short report of each day's activity. | Placeholder |
+
+Calling a placeholder function stops with a "has not been built yet" error, so
+unfinished code can never be mistaken for a real result.
+
 ### Folders
 
 | Folder | What it is for |
 | --- | --- |
-| `src/` | All of the bot's Python code: fetching data, the strategy, the backtester, risk management, paper trading, logging, and reporting. |
+| `src/` | All of the bot's Python code. |
 | `data/raw/` | Historical price data exactly as downloaded. Treat these files as read-only so you can always start over from the original data. |
 | `data/processed/` | Cleaned data that is ready to use, such as prices with the moving averages and buy/sell signals added. Everything here can be rebuilt from `data/raw/`. |
-| `logs/` | Log files written while the bot runs: trades, signals, warnings, and errors. This is the first place to look when something goes wrong. |
+| `logs/` | Log files written while the bot runs. This is the first place to look when something goes wrong. |
 | `reports/` | Output meant for you to read: backtest results, charts, and daily summaries. |
-| `tests/` | Automated tests that check the code in `src/` behaves correctly, run with `pytest`. |
+| `tests/` | Automated tests that check the code in `src/` behaves correctly. |
 
 The contents of `data/`, `logs/`, and `reports/` are generated by the bot, so
 they are ignored by git. Each of those folders holds an empty `.gitkeep` file,
 which only exists so git keeps the otherwise empty folder.
 
-### Files
+### Other files
 
 | File | What it is for |
 | --- | --- |
 | `README.md` | This guide. |
 | `requirements.txt` | The Python packages the project needs. |
-| `.env.example` | A template listing the settings and API keys the bot expects. It contains placeholders only. |
+| `.env.example` | A template listing the settings the bot expects. It contains placeholders only. |
 | `.gitignore` | Tells git which files to leave out, such as your real `.env` file and generated data. |
 | `pytest.ini` | Settings for the test runner, so tests can import the code in `src/`. |
 
-## Getting started
+## Downloading data in your own code
 
-You need Python 3.10 or newer.
+`data_loader.py` has one function:
 
-```bash
-# 1. Create and activate a virtual environment
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+```python
+from src.data_loader import download_market_data
 
-# 2. Install the packages
-pip install -r requirements.txt
-
-# 3. Create your own settings file
-cp .env.example .env
+prices = download_market_data("AAPL", "2023-01-01", "2023-12-31")
+print(prices.head())
 ```
 
-Then open `.env` and fill in your own values. You do not need any API keys
-until the paper trading step.
-
-## Step 1: download historical data
-
-`src/fetch_data.py` downloads daily prices from Yahoo Finance (using the
-`yfinance` package) and saves one CSV file per symbol in `data/raw/`. No API
-key is needed.
-
-Run it from the project root folder:
-
-```bash
-# Download the symbols listed in SYMBOLS in your .env file (AAPL and MSFT if
-# it is not set), for the last 5 years
-python -m src.fetch_data
-
-# Or choose the symbols and dates yourself
-python -m src.fetch_data --symbols AAPL MSFT --start 2020-01-01 --end 2024-12-31
-```
-
-Each file, for example `data/raw/AAPL.csv`, looks like this:
+It returns a pandas DataFrame with one row per trading day and the columns
+`Open`, `High`, `Low`, `Close` and `Volume`. It also saves a copy to
+`data/raw/AAPL.csv`:
 
 ```
 Date,Open,High,Low,Close,Volume
@@ -118,21 +185,15 @@ Good to know:
 - Prices are adjusted for stock splits and dividends, so a split does not look
   like a sudden price crash. This means older prices will not match the prices
   that were quoted on the day.
-- Running the command again replaces the existing file for that symbol.
-- If one symbol fails, the others are still downloaded, and the command ends
-  with an error so you notice.
+- Downloading the same ticker again replaces its existing file.
+- If no data comes back, you get a message listing what to check (the ticker
+  spelling, the dates, your internet connection).
 - Yahoo Finance is an unofficial, free data source. It is fine for learning,
   but it can have gaps or change without notice.
 
-## Running the tests
-
-```bash
-python -m pytest
-```
-
-The tests use made-up prices, so they work without an internet connection.
-
 ## Keeping your keys safe
+
+No keys are needed yet. When a paper trading account is added later:
 
 - Real keys go in `.env` only. That file is ignored by git.
 - Never put keys in `.env.example`, in the code, or in a commit.
@@ -143,10 +204,10 @@ The tests use made-up prices, so they work without an internet connection.
 ## Planned build order
 
 1. Download historical data into `data/raw/` - **done**
-2. Clean it and add moving averages in `data/processed/`
-3. Write the crossover strategy
-4. Build the backtester
-5. Add risk management rules
-6. Add trade logging to `logs/`
-7. Generate daily summaries in `reports/`
+2. Add moving averages and buy/sell signals (`strategy.py`)
+3. Build the backtester (`backtester.py`)
+4. Add risk management rules (`risk_manager.py`)
+5. Add trade logging (`logger.py`)
+6. Generate daily summaries in `reports/` (`daily_summary.py`)
+7. Connect everything in `main.py`
 8. Connect to a paper trading account
