@@ -4,9 +4,10 @@ A beginner-friendly Python trading bot that tests a moving average crossover
 strategy on historical stock data, and can later be connected to a paper
 trading account.
 
-> **Status: first version.** The app starts and can download historical
-> prices. The strategy, backtester, risk rules and daily summary are
-> placeholders that still need to be built.
+> **Status: first version.** The app starts, can download historical prices,
+> and can label days BUY, SELL or HOLD with the moving average crossover
+> strategy. The backtester, risk rules and daily summary are placeholders that
+> still need to be built.
 
 > **Disclaimer:** this project is for education only. It is not financial
 > advice. It does not trade real money, and it has no broker connection.
@@ -101,7 +102,29 @@ Date
 ========== End of preview ==========
 ```
 
-### 4. Run the tests
+### 4. See the strategy's signals
+
+```bash
+python -m src.strategy
+```
+
+This reads the SPY prices saved in step 3 and prints the days the strategy
+signals BUY or SELL. Expected output (yours will differ):
+
+```
+Checked 250 days of SPY prices with a 20-day and a 50-day moving average.
+Found 3 BUY/SELL signals:
+
+             Close  short_ma  long_ma signal
+Date
+2026-03-02  681.06    682.07   682.52   SELL
+2026-04-23  704.88    674.13   672.19    BUY
+2026-11-05  733.00    765.53   765.83   SELL
+
+These are signals on past prices for learning. They are not advice.
+```
+
+### 5. Run the tests
 
 ```bash
 python -m pytest
@@ -132,8 +155,10 @@ tradingbot/
 ├── logs/
 ├── reports/
 ├── tests/
+│   ├── conftest.py
 │   ├── test_app.py
-│   └── test_data_loader.py
+│   ├── test_data_loader.py
+│   └── test_strategy.py
 ├── .env.example
 ├── .gitignore
 ├── pytest.ini
@@ -148,7 +173,7 @@ tradingbot/
 | `main.py` | The starting point. Later it will run all the steps in order. | Prints the ready message |
 | `config.py` | All settings in one place, read from your `.env` file. Refuses any trading mode other than `paper`. | Built |
 | `data_loader.py` | Downloads daily prices from Yahoo Finance, saves them as CSV files, and previews them. | Built |
-| `strategy.py` | The moving average crossover: decides when to buy and sell. | Placeholder |
+| `strategy.py` | The moving average crossover: labels each day BUY, SELL or HOLD. | Built |
 | `backtester.py` | Replays the strategy on past prices with pretend money. | Placeholder |
 | `risk_manager.py` | Rules that limit losses: position size, stop-loss, daily loss limit. | Placeholder |
 | `logger.py` | Writes messages to the screen and to `logs/trading_bot.log`. | Messages built, trade log is a placeholder |
@@ -221,6 +246,40 @@ Good to know:
 - Yahoo Finance is an unofficial, free data source. It is fine for learning,
   but it can have gaps or change without notice.
 
+## The strategy in your own code
+
+`strategy.py` has one function:
+
+```python
+from src.data_loader import download_market_data
+from src.strategy import generate_signals
+
+prices = download_market_data("AAPL", "2023-01-01", "2023-12-31")
+result = generate_signals(prices, short_window=20, long_window=50)
+print(result[result["signal"] != "HOLD"])
+```
+
+It returns a copy of the price table with three new columns:
+
+| Column | What it holds |
+| --- | --- |
+| `short_ma` | The average `Close` of the last 20 days (the short window). |
+| `long_ma` | The average `Close` of the last 50 days (the long window). |
+| `signal` | `BUY` on the day `short_ma` crosses above `long_ma`, `SELL` on the day it crosses below, `HOLD` on every other day. |
+
+Good to know:
+
+- Only the day of a crossing gets a signal, so BUY and SELL always take turns.
+  The days after a crossing are HOLD.
+- The first rows of `short_ma` and `long_ma` are empty, because an average of
+  50 days needs 50 days of prices first.
+- The data must have more days than the long window. With the default
+  windows, download at least a few months of prices.
+- A signal uses that day's closing price, so it is only known after the
+  market closes. The earliest it could be acted on is the next trading day.
+- The bottom of `src/strategy.py` explains the strategy in plain English, with
+  a small worked example.
+
 ## Keeping your keys safe
 
 No keys are needed yet. When a paper trading account is added later:
@@ -234,7 +293,7 @@ No keys are needed yet. When a paper trading account is added later:
 ## Planned build order
 
 1. Download historical data into `data/raw/` - **done**
-2. Add moving averages and buy/sell signals (`strategy.py`)
+2. Add moving averages and buy/sell signals (`strategy.py`) - **done**
 3. Build the backtester (`backtester.py`)
 4. Add risk management rules (`risk_manager.py`)
 5. Add trade logging (`logger.py`)
