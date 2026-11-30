@@ -15,7 +15,7 @@ needs no API key. This file only reads prices. It never places trades.
 
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import yfinance as yf
@@ -33,9 +33,28 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 PRICE_COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
 
 # What a ticker symbol is allowed to look like: letters, digits and the few
-# punctuation marks real symbols use (BRK-B, ^GSPC). The ticker becomes part of
-# a file name, so this also blocks things like "../" that do not belong there.
-TICKER_PATTERN = re.compile(r"[A-Z0-9][A-Z0-9.\-=^]*")
+# punctuation marks real symbols use (BRK-B, and ^GSPC for an index). The
+# ticker becomes part of a file name, so this also blocks things like "../"
+# that do not belong there.
+TICKER_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.\-=]*")
+
+
+def _to_date(value, name):
+    """Turn "2024-01-31" (or a date object) into a date, or explain the problem."""
+    # Already a date object? Use it. A datetime also carries a time of day,
+    # which daily prices do not need, so keep only its date part.
+    if isinstance(value, date) and not pd.isna(value):
+        return value.date() if isinstance(value, datetime) else value
+
+    # Otherwise it must be text written exactly as year-month-day. Being strict
+    # here avoids guessing what something like "01/02/2024" means.
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError(
+            f"The {name} '{value}' is not a date this program understands. "
+            "Write dates as year-month-day, for example 2024-01-31."
+        ) from None
 
 
 def download_market_data(ticker, start_date, end_date):
@@ -61,8 +80,8 @@ def download_market_data(ticker, start_date, end_date):
         )
 
     # Accept dates written as text ("2024-01-31") or as date objects.
-    start = pd.Timestamp(start_date).date()
-    end = pd.Timestamp(end_date).date()
+    start = _to_date(start_date, "start date")
+    end = _to_date(end_date, "end date")
     if start > end:
         raise ValueError(
             f"The start date ({start}) is after the end date ({end}). "

@@ -14,8 +14,6 @@ import logging
 
 from src import config
 
-LOG_FILE = config.LOGS_DIR / "trading_bot.log"
-
 
 def get_logger() -> logging.Logger:
     """Return the bot's logger, setting it up the first time it is asked for."""
@@ -38,7 +36,7 @@ def get_logger() -> logging.Logger:
 
     # Handler 2: save the same messages to a file in the logs/ folder.
     config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    file_handler = logging.FileHandler(LOG_FILE)
+    file_handler = logging.FileHandler(config.LOGS_DIR / "trading_bot.log")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 

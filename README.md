@@ -181,6 +181,8 @@ Date,Open,High,Low,Close,Volume
 
 Good to know:
 
+- Write dates as year-month-day, for example `2024-01-31`. Other styles such as
+  `01/31/2024` are refused with a message, because they are easy to misread.
 - Both the start date and the end date are included.
 - Prices are adjusted for stock splits and dividends, so a split does not look
   like a sudden price crash. This means older prices will not match the prices

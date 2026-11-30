@@ -4,7 +4,7 @@ These tests never touch the internet: yfinance is replaced with a fake that
 returns a small made-up price table.
 """
 
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -126,7 +126,45 @@ def test_rejects_start_date_after_end_date(fake_yahoo):
     assert fake_yahoo["calls"] == []
 
 
-@pytest.mark.parametrize("ticker", ["", "  ", "../etc/passwd", "SPY;AAPL", "-SPY", "SPY AAPL"])
+@pytest.mark.parametrize("ticker", ["BRK-B", "^GSPC", "EURUSD=X", "brk.b"])
+def test_accepts_tickers_with_punctuation(fake_yahoo, ticker):
+    fake_yahoo["frames"][ticker.upper()] = make_yahoo_frame()
+
+    data_loader.download_market_data(ticker, "2024-01-02", "2024-01-04")
+
+    assert (fake_yahoo["raw_dir"] / f"{ticker.upper()}.csv").exists()
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        (" 2024-01-02 ", "2024-01-04"),
+        (datetime(2024, 1, 2, 15, 30), pd.Timestamp("2024-01-04")),
+    ],
+)
+def test_accepts_other_ways_of_giving_dates(fake_yahoo, start, end):
+    fake_yahoo["frames"]["SPY"] = make_yahoo_frame()
+
+    data_loader.download_market_data("SPY", start, end)
+
+    _, kwargs = fake_yahoo["calls"][0]
+    assert (kwargs["start"], kwargs["end"]) == ("2024-01-02", "2024-01-05")
+
+
+@pytest.mark.parametrize(
+    "bad_date", ["next tuesday", "31st Dec", "01/02/2024", "2024-13-45", "", None, pd.NaT]
+)
+def test_rejects_things_that_are_not_dates(fake_yahoo, bad_date):
+    with pytest.raises(ValueError, match="start date .* is not a date"):
+        data_loader.download_market_data("SPY", bad_date, "2024-01-04")
+    with pytest.raises(ValueError, match="end date .* is not a date"):
+        data_loader.download_market_data("SPY", "2024-01-02", bad_date)
+    assert fake_yahoo["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "ticker", ["", "  ", "../etc/passwd", "SPY;AAPL", "-SPY", "SPY AAPL", "^", "SP^Y"]
+)
 def test_rejects_things_that_are_not_tickers(fake_yahoo, ticker):
     with pytest.raises(ValueError, match="does not look like a ticker symbol"):
         data_loader.download_market_data(ticker, "2024-01-02", "2024-01-04")
