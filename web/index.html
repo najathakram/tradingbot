@@ -1,0 +1,500 @@
+<title>Strategy Backtest Lab</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  /* Layout: a control rail on the left sets up the experiment; the results
+     column on the right reads top-down from the one headline figure to the
+     charts and then the tables. One column on phones, controls first. */
+  :root {
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --surface-2: #edf0f5;
+    --ink: #17202c;
+    --ink-2: #566173;
+    --line: #e4e8ee;
+    --axis: #bfc7d2;
+    --border: rgba(23, 32, 44, 0.14);
+    --strategy: #257de0;
+    --fast: #f47230;
+    --slow: #00b894;
+    --market: #7a8595;
+    --gain: #006c10;
+    --loss: #c22f30;
+    --caution-bg: #fff5d9;
+    --caution-ink: #5f4300;
+    --focus: #257de0;
+    --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0e1319;
+      --surface: #171c24;
+      --surface-2: #212835;
+      --ink: #e7ebf1;
+      --ink-2: #9ba6b6;
+      --line: #2a323f;
+      --axis: #465163;
+      --border: rgba(255, 255, 255, 0.13);
+      --strategy: #338ced;
+      --fast: #e76624;
+      --slow: #00a888;
+      --market: #8d98a9;
+      --gain: #53c556;
+      --loss: #eb6263;
+      --caution-bg: #33290e;
+      --caution-ink: #f3d58a;
+      --focus: #6aabf1;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e1319;
+    --surface: #171c24;
+    --surface-2: #212835;
+    --ink: #e7ebf1;
+    --ink-2: #9ba6b6;
+    --line: #2a323f;
+    --axis: #465163;
+    --border: rgba(255, 255, 255, 0.13);
+    --strategy: #338ced;
+    --fast: #e76624;
+    --slow: #00a888;
+    --market: #8d98a9;
+    --gain: #53c556;
+    --loss: #eb6263;
+    --caution-bg: #33290e;
+    --caution-ink: #f3d58a;
+    --focus: #6aabf1;
+    color-scheme: dark;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 var(--font-ui);
+    padding-block: 28px 56px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  h1, h2, h3, p, ul, figure { margin: 0; }
+  h1, h2, h3 { text-wrap: balance; }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  .app { max-width: 1360px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+
+  /* ------------------------------------------------------------ header */
+  .top { display: flex; flex-direction: column; gap: 6px; }
+  .eyebrow {
+    font: 500 11px/1.4 var(--font-data);
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  h1 { font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; }
+  .lede { color: var(--ink-2); max-width: 68ch; }
+
+  .layout { display: grid; grid-template-columns: minmax(280px, 330px) minmax(0, 1fr); gap: 24px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+  /* -------------------------------------------------------------- rail */
+  .rail {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+  }
+  @media (min-width: 921px) {
+    .rail { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow-y: auto; }
+  }
+  .rail-section { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .rail-section + .rail-section { border-top: 1px solid var(--line); }
+  .rail h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field > label, .field > .label { font-size: 13px; color: var(--ink-2); }
+  .hint { font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+  select, input[type="number"], input[type="date"] {
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    background: var(--surface);
+    border: 1px solid var(--axis);
+    border-radius: 6px;
+  }
+  input[type="number"] { font-family: var(--font-data); font-size: 14px; }
+  input[type="range"] { width: 100%; min-width: 0; accent-color: var(--strategy); margin: 0; }
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .slider-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 10px; align-items: center; }
+  .unit-wrap { position: relative; }
+  .unit-wrap .unit { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--ink-2); pointer-events: none; }
+  .unit-wrap input { padding-right: 40px; }
+  .presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .presets button {
+    height: 34px;
+    background: var(--surface);
+    border: 1px solid var(--axis);
+    border-radius: 6px;
+    cursor: pointer;
+    font: 500 13px var(--font-data);
+  }
+  .presets button:hover { background: var(--surface-2); }
+  .presets button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  .check { display: flex; gap: 9px; align-items: flex-start; font-size: 13.5px; cursor: pointer; }
+  .check input { margin-top: 3px; accent-color: var(--strategy); }
+  details.advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; list-style-position: outside; margin-left: 16px; }
+  details.advanced > .stack { margin-top: 14px; }
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  .subhead { font: 500 11px/1.4 var(--font-data); letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-2); margin-top: 4px; }
+  .btn {
+    height: 36px;
+    padding: 0 14px;
+    background: var(--surface);
+    border: 1px solid var(--axis);
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 500;
+  }
+  .btn:hover { background: var(--surface-2); }
+  .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
+
+  /* ----------------------------------------------------------- results */
+  .results { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+  .results.stale > :not(.alert) { opacity: 0.4; }
+  .stamp { font: 13px/1.5 var(--font-data); color: var(--ink-2); overflow-wrap: anywhere; }
+  .stamp b { color: var(--ink); font-weight: 500; }
+  .alert {
+    background: var(--caution-bg);
+    color: var(--caution-ink);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-weight: 500;
+  }
+
+  .headline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 28px; }
+  .hero-label { font-size: 13px; color: var(--ink-2); }
+  .hero-value { font-size: 52px; line-height: 1.05; font-weight: 600; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+  .hero-side { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; min-width: 0; }
+  .delta { font-size: 18px; font-weight: 600; }
+  .delta.up, .pl.up { color: var(--gain); }
+  .delta.down, .pl.down { color: var(--loss); }
+  .hero-note { color: var(--ink-2); font-size: 14px; }
+  @media (max-width: 520px) { .hero-value { font-size: 40px; } }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .tile { padding: 14px 16px 14px 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .tile-label { font-size: 13px; color: var(--ink-2); }
+  .tile-value { font-size: 24px; font-weight: 600; line-height: 1.2; }
+  .tile-sub { font-size: 12.5px; color: var(--ink-2); line-height: 1.4; }
+
+  .notes { display: flex; flex-direction: column; gap: 10px; }
+  .notes h2, .panel h2 { font-size: 16px; font-weight: 600; }
+  .notes ul { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 78ch; }
+  .notes li.caution::marker { content: "!  "; font-weight: 600; color: var(--caution-ink); }
+  .notes li.caution { padding-left: 2px; }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .panel-head { display: flex; flex-direction: column; gap: 2px; }
+  .panel-sub { color: var(--ink-2); font-size: 13.5px; max-width: 80ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { flex: none; }
+
+  /* ------------------------------------------------------------ charts */
+  .c-strategy { --c: var(--strategy); }
+  .c-fast { --c: var(--fast); }
+  .c-slow { --c: var(--slow); }
+  .c-market { --c: var(--market); }
+  .chart { position: relative; width: 100%; outline-offset: 4px; touch-action: pan-y; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .base { stroke: var(--axis); stroke-width: 1; }
+  .chart .tick { fill: var(--ink-2); font: 11px var(--font-ui); font-variant-numeric: tabular-nums; }
+  .chart .ln { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .ln.thin { stroke-width: 1.5; }
+  .chart .wash { fill: var(--c); opacity: 0.1; stroke: none; }
+  .chart .band { fill: var(--strategy); opacity: 0.09; stroke: none; }
+  .chart .dot { fill: var(--c); stroke: var(--surface); stroke-width: 2; }
+  .chart .mark { fill: var(--strategy); stroke: var(--surface); stroke-width: 2; stroke-linejoin: round; }
+  .chart .end-label { fill: var(--ink-2); font: 12px var(--font-ui); }
+  .chart .leader { stroke: var(--axis); stroke-width: 1; fill: none; }
+  .chart .level { stroke: var(--axis); stroke-width: 1; }
+  .chart .level-label { fill: var(--ink-2); font: 11px var(--font-ui); }
+  .chart .cross { stroke: var(--ink-2); stroke-width: 1; }
+  .chart .hit { fill: transparent; cursor: crosshair; }
+  .legend .ln { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; }
+  .legend .mark { fill: var(--strategy); }
+  .legend .band { fill: var(--strategy); opacity: 0.22; }
+  .tip {
+    position: absolute;
+    top: 6px;
+    z-index: 2;
+    pointer-events: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(10, 16, 24, 0.14);
+    padding: 9px 11px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    min-width: 150px;
+    max-width: 250px;
+  }
+  .tip-date { font: 500 12px var(--font-data); color: var(--ink-2); margin-bottom: 4px; }
+  .tip-row { display: grid; grid-template-columns: 14px auto 1fr; gap: 7px; align-items: center; }
+  .tip-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tip-row span { color: var(--ink-2); }
+  .tip-key { height: 2px; border-radius: 1px; background: var(--c); }
+  .tip-note { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); font-weight: 500; }
+
+  /* ------------------------------------------------------------ tables */
+  .table-wrap { overflow-x: auto; }
+  .table-wrap.tall { max-height: 420px; overflow-y: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { padding: 8px 12px 8px 0; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child, th.left, td.left { text-align: left; }
+  th { font-weight: 500; color: var(--ink-2); font-size: 12.5px; position: sticky; top: 0; background: var(--surface); }
+  td.num, td.date { font-family: var(--font-data); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  tr.selected td { background: var(--surface-2); }
+  tr.selected td:first-child { font-weight: 600; }
+  .chip {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font: 500 11px/1.6 var(--font-data);
+    letter-spacing: 0.04em;
+  }
+  .empty { color: var(--ink-2); }
+  details.more > summary { cursor: pointer; font-weight: 600; font-size: 16px; }
+  details.more > .panel-sub { margin: 6px 0 12px; }
+  .plain-list { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 80ch; }
+  .foot { color: var(--ink-2); font-size: 13px; max-width: 90ch; display: flex; flex-direction: column; gap: 6px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .results > * { transition: opacity 0.15s; }
+  }
+</style>
+
+<div class="app">
+  <header class="top">
+    <div class="eyebrow">Pretend money &middot; Past prices &middot; Not advice</div>
+    <h1>Strategy Backtest Lab</h1>
+    <p class="lede">Pick a stock, a strategy and the trading rules, and see how that plan would have done on past prices. It is a simulation for learning how strategies are tested. It cannot trade and it does not predict anything.</p>
+  </header>
+
+  <div class="layout">
+    <aside class="rail" aria-label="Experiment setup">
+      <section class="rail-section">
+        <h2>Stock and dates</h2>
+        <div class="field">
+          <label for="stock">Stock</label>
+          <select id="stock"></select>
+        </div>
+        <div class="field">
+          <span class="label" id="period-label">Period</span>
+          <div class="presets" role="group" aria-labelledby="period-label">
+            <button type="button" id="preset-1" data-years="1" aria-pressed="false">1Y</button>
+            <button type="button" id="preset-3" data-years="3" aria-pressed="false">3Y</button>
+            <button type="button" id="preset-5" data-years="5" aria-pressed="false">5Y</button>
+            <button type="button" id="preset-10" data-years="10" aria-pressed="false">10Y</button>
+          </div>
+        </div>
+        <div class="pair">
+          <div class="field">
+            <label for="start-date">From</label>
+            <input type="date" id="start-date">
+          </div>
+          <div class="field">
+            <label for="end-date">To</label>
+            <input type="date" id="end-date">
+          </div>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <h2>Strategy</h2>
+        <div class="field">
+          <label for="strategy">Rule for buying and selling</label>
+          <select id="strategy"></select>
+        </div>
+        <p class="hint" id="strategy-blurb"></p>
+        <div class="stack" id="params"></div>
+      </section>
+
+      <section class="rail-section">
+        <details class="advanced" id="advanced">
+          <summary>Trading rules and risk</summary>
+          <div class="stack">
+            <div class="subhead">Money</div>
+            <div class="field">
+              <label for="cash">Starting cash</label>
+              <div class="unit-wrap"><input type="number" id="cash" min="100" step="100" inputmode="decimal"><span class="unit">$</span></div>
+            </div>
+            <div class="field">
+              <label for="size">Cash used for each buy</label>
+              <div class="unit-wrap"><input type="number" id="size" min="1" max="100" step="5" inputmode="decimal"><span class="unit">%</span></div>
+            </div>
+            <label class="check" for="fractional"><input type="checkbox" id="fractional"><span>Allow parts of a share. Off means whole shares only, as the bot does.</span></label>
+
+            <div class="subhead">Realism</div>
+            <div class="field">
+              <label for="timing">When a signal is traded</label>
+              <select id="timing">
+                <option value="close">Same day, at the close (as the bot does)</option>
+                <option value="nextOpen">Next day, at the open (more realistic)</option>
+              </select>
+            </div>
+            <div class="pair">
+              <div class="field">
+                <label for="fee">Fee per trade</label>
+                <div class="unit-wrap"><input type="number" id="fee" min="0" step="1" inputmode="decimal"><span class="unit">$</span></div>
+              </div>
+              <div class="field">
+                <label for="slippage">Slippage</label>
+                <div class="unit-wrap"><input type="number" id="slippage" min="0" max="5" step="0.05" inputmode="decimal"><span class="unit">%</span></div>
+              </div>
+            </div>
+            <p class="hint">Slippage is the gap between the price you expected and the price you got. Buys fill that much higher and sells that much lower.</p>
+
+            <div class="subhead">Risk rules</div>
+            <div class="pair">
+              <div class="field">
+                <label for="stop-loss">Stop-loss</label>
+                <div class="unit-wrap"><input type="number" id="stop-loss" min="0" max="90" step="1" inputmode="decimal"><span class="unit">%</span></div>
+              </div>
+              <div class="field">
+                <label for="trailing-stop">Trailing stop</label>
+                <div class="unit-wrap"><input type="number" id="trailing-stop" min="0" max="90" step="1" inputmode="decimal"><span class="unit">%</span></div>
+              </div>
+            </div>
+            <p class="hint">0 turns a rule off. A stop-loss sells when the close is that far below the buy price. A trailing stop sells when the close is that far below its highest close since buying. After a stop, the plan waits for the strategy's next buy signal.</p>
+
+            <div class="subhead">Indicators</div>
+            <label class="check" for="warmup"><input type="checkbox" id="warmup"><span>Use prices from before the start date to warm up the indicators. Off matches the bot, where the first days have no signal.</span></label>
+          </div>
+        </details>
+      </section>
+
+      <section class="rail-section">
+        <button type="button" class="btn" id="reset">Reset to the bot's settings</button>
+        <p class="hint">The bot's settings are SPY, the last year, a 20/50 moving average crossover and $10,000.</p>
+      </section>
+    </aside>
+
+    <main class="results" id="results">
+      <div class="alert" id="run-error" role="alert" hidden></div>
+      <p class="stamp" id="stamp">Loading prices&hellip;</p>
+
+      <section class="headline" aria-live="polite">
+        <div>
+          <div class="hero-label">Ending portfolio value</div>
+          <div class="hero-value" id="hero-value">&ndash;</div>
+        </div>
+        <div class="hero-side">
+          <div class="delta" id="hero-delta"></div>
+          <div class="hero-note" id="hero-note"></div>
+        </div>
+      </section>
+
+      <section class="tiles" id="tiles" aria-label="Key figures"></section>
+
+      <section class="notes">
+        <h2>Reading this result</h2>
+        <ul id="notes"></ul>
+      </section>
+
+      <figure class="panel">
+        <div class="panel-head">
+          <h2>Price and signals</h2>
+          <p class="panel-sub" id="price-sub"></p>
+        </div>
+        <div class="legend" id="price-legend"></div>
+        <div id="price-chart"></div>
+        <div id="indicator-block" hidden>
+          <div class="legend" id="indicator-legend"></div>
+          <div id="indicator-chart"></div>
+        </div>
+      </figure>
+
+      <figure class="panel">
+        <div class="panel-head">
+          <h2>Portfolio value</h2>
+          <p class="panel-sub">Cash plus shares at each day's close, next to simply buying on the first day and holding.</p>
+        </div>
+        <div class="legend" id="equity-legend"></div>
+        <div id="equity-chart"></div>
+      </figure>
+
+      <figure class="panel">
+        <div class="panel-head">
+          <h2>Drawdown</h2>
+          <p class="panel-sub">How far the account sat below its own earlier high. 0% means a new high. This is the loss you would have been looking at on that day.</p>
+        </div>
+        <div class="legend" id="drawdown-legend"></div>
+        <div id="drawdown-chart"></div>
+      </figure>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Trades</h2>
+          <p class="panel-sub" id="trades-sub"></p>
+        </div>
+        <div class="table-wrap tall" id="trades-wrap"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>All strategies on this stock and period</h2>
+          <p class="panel-sub">Every row uses the same dates and trading rules. Choosing the best row after seeing the results is called overfitting: it finds what happened to work in this period, which says little about the next one.</p>
+        </div>
+        <div class="table-wrap" id="compare-wrap"></div>
+      </section>
+
+      <section class="panel">
+        <details class="more" id="daily">
+          <summary>Daily values table</summary>
+          <p class="panel-sub">Every number behind the charts, one row per trading day.</p>
+          <div class="table-wrap tall" id="daily-wrap"></div>
+        </details>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>What this simulation leaves out</h2>
+        </div>
+        <ul class="plain-list">
+          <li>Taxes, and any interest the idle cash could have earned.</li>
+          <li>Real order fills. A real order can fill at a worse price than the close or the open, or only in part.</li>
+          <li>Your own behaviour. Following a plan through a long losing stretch is much harder than watching a chart of it.</li>
+          <li>The future. These prices are known. A rule that fits them well can still fail on prices nobody has seen yet.</li>
+        </ul>
+      </section>
+
+      <footer class="foot">
+        <p id="data-note"></p>
+        <p>The moving average crossover and the default trading rules follow the tradingbot project's <code>strategy.py</code> and <code>backtester.py</code>. The other strategies, the fees, the stops and the next-day timing exist only on this page.</p>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>

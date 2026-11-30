@@ -41,3 +41,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# --- Web page price data (rebuilt by: python -m src.web_app --refresh) ---
+web/prices.json
